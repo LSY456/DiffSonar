@@ -13,13 +13,6 @@
 
 </div>
 
-<p align="center">
-  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar Local Web Workbench — Semantic Order, AI Risk Radar & Split Diff" width="100%" />
-</p>
-<p align="center">
-  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — Structured XML Prompt & MCP Sync" width="100%" />
-</p>
-
 ---
 
 ## Why DiffSonar?
@@ -35,7 +28,7 @@ AI coding agents (**Claude Code, Cursor, Codex, Antigravity**) made writing code
 1. **AI Risk Radar (12 Deterministic `DS-*` Rules)** — Tree-sitter AST + Git diff analysis catches deleted assertions, skipped tests, swallowed errors, removed guard clauses, type escapes, leaked secrets, silent dependency changes, and breaking exports with near-zero false positives.
 2. **Semantic Noise Folding & Reading Order** — Normalizes AST tokens (ignoring comments/whitespace/trailing commas) to fold formatting, import-reorder, and moved-symbol noise, then sorts the review into: **Risks → Public Contracts → Core Logic → Tests → Docs → Config → Collapsed Noise**.
 3. **Local Blast-Radius Graph** — Combines a single batched `git grep` pass with Tree-sitter AST verification to trace un-updated downstream callers and test coverage in milliseconds—without commenting/string false positives.
-4. **Hardened Local Web Workbench (`diffsonar ui`)** — Dual Dark/Light theme, Unified & Split side-by-side diff with syntax & intraline word highlighting, interactive SVG Blast Radius graph, inline comment composer, and **Safe Hunk/Symbol Revert + instant Undo**.
+4. **Hardened Local Web Workbench (`diffsonar ui`)** — Dual Dark/Light theme, auto-detected bilingual English / 简体中文 UI, Unified & Split side-by-side diff with syntax & intraline word highlighting, interactive SVG Blast Radius graph, inline comment composer, and **Safe Hunk/Symbol Revert + instant Undo**.
 5. **Bidirectional MCP Agent Loop (`diffsonar mcp`)** — Standard JSON-RPC 2.0 `stdio` MCP server lets Claude Code / Cursor / Antigravity pull your queued review comments and mark them `ADDRESSED` live in the UI.
 
 ---
@@ -94,6 +87,12 @@ node packages/cli/dist/bin.js ui --cwd /path/to/your-repo
 # Strictly binds 127.0.0.1 with a 32-byte random Bearer Token & Origin validation
 ```
 
+<p align="center">
+  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar Local Web Workbench — Semantic Order, AI Risk Radar & Split Diff" width="100%" />
+  <br />
+  <em>Local Web Workbench: Semantic Reading Order sidebar, AI Risk Radar findings with one-click AI Fix queuing, and Split side-by-side diff.</em>
+</p>
+
 ### 4. Connect Your Coding Agent via MCP (`diffsonar mcp`)
 
 Add to your Cursor / Claude Code / Antigravity MCP config:
@@ -111,6 +110,12 @@ Add to your Cursor / Claude Code / Antigravity MCP config:
 
 Exposed MCP tools: `get_diff_summary`, `get_risk_findings`, `get_pending_review_comments`, `mark_review_item_addressed`.
 
+<p align="center">
+  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — Structured XML Prompt & MCP Sync" width="100%" />
+  <br />
+  <em>Agent Review Loop drawer: live MCP connection status, queued review comments, and structured XML prompt preview ready for Claude Code, Cursor, or Antigravity.</em>
+</p>
+
 ---
 
 ## Deterministic Risk Rules (`DS-*`)
@@ -125,7 +130,7 @@ Exposed MCP tools: `get_diff_summary`, `get_risk_findings`, `get_pending_review_
 | Type Safety | `DS-TYPE-002` | `medium` | Newly added explicit `any`, `as unknown as`, or Python `Any` in non-test code |
 | Contracts | `DS-API-001` | `critical` | Exported symbol signature changed/deleted with **un-updated downstream callers** |
 | Contracts | `DS-API-002` | `high` | Public exported symbol removed or renamed without re-export |
-| Contracts | `DS-API-003` | `info` | Core logic modified ($\ge 15$ lines) with zero associated test changes |
+| Contracts | `DS-API-003` | `info` | Core logic modified (>= 15 lines) with zero associated test changes |
 | Security | `DS-SEC-001` | `critical` | Hardcoded secret keys/tokens or AST-verified `eval()`, `new Function()`, `shell=True`, dynamic `exec()` |
 | Security | `DS-SEC-002` | `medium` | Modifications touching sensitive paths (`.github/workflows`, `migrations`, `auth`, `Dockerfile`, `.env`) |
 | Dependencies | `DS-DEP-001` | `high` | Silent additions/changes to dependencies or scripts in `package.json`, `pyproject.toml`, `requirements*.txt` |

@@ -13,13 +13,6 @@
 
 </div>
 
-<p align="center">
-  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar 本地审查台 — 语义阅读导游、AI 风险雷达与 Split 并排对比" width="100%" />
-</p>
-<p align="center">
-  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — 结构化 XML Prompt 与 MCP 双向同步" width="100%" />
-</p>
-
 ---
 
 ## 为什么需要 DiffSonar？
@@ -35,7 +28,7 @@ AI 编程助手（**Claude Code、Cursor、Codex、Antigravity**）让写代码�
 1. **AI 风险雷达（12 条确定性 `DS-*` 规则）**：基于 Tree-sitter AST 与 Git Diff，毫秒级拦截删断言、跳测试、吞异常、删守卫、类型逃逸、凭据/高危执行、暗改依赖与破坏性契约变更。
 2. **语义噪音折叠与阅读导游**：通过 AST 归一化哈希（剔除注释/空白/尾逗号）识别纯格式化、Import 重排与函数搬家，将审查列表按 **风险 → 公共契约 → 核心逻辑 → 测试 → 文档 → 配置 → 默认折叠噪音** 重排。
 3. **局部 Blast Radius 影响面图谱**：采用「单次批量 `git grep` 预筛 → Tree-sitter AST 二次核验」两阶段漏斗，毫秒级找出未更新的下游调用方与关联测试，杜绝注释/字符串同名误报。
-4. **加固型本地交互审查台（`diffsonar ui`）**：深/浅双主题、Unified & Split 并排视图、零依赖语法高亮与行内词级 Diff、交互式 SVG 影响面图谱、行内评论编辑器、以及 **单 Hunk/函数精准回滚 + 一键 Undo**。
+4. **加固型本地交互审查台（`diffsonar ui`）**：深/浅双主题、中英双语界面自动识别与一键切换、Unified & Split 并排视图、零依赖语法高亮与行内词级 Diff、交互式 SVG 影响面图谱、行内评论编辑器、以及 **单 Hunk/函数精准回滚 + 一键 Undo**。
 5. **原生 MCP 双向修复闭环（`diffsonar mcp`）**：内置零依赖标准 JSON-RPC 2.0 `stdio` MCP Server，让 Claude Code / Cursor / Antigravity 自动拉取你在 Web UI 留下的批注，修完自动回标 `ADDRESSED` 并通过 SSE 实时刷新界面。
 
 ---
@@ -54,19 +47,31 @@ AI 编程助手（**Claude Code、Cursor、Codex、Antigravity**）让写代码�
 
 ## 快速开始
 
+### 1. 安装与终端体检（`diffsonar check`）
+
 ```bash
 git clone https://github.com/LSY456/DiffSonar.git
 cd DiffSonar
 pnpm install && pnpm build
 
-# 1. 终端体检 + CI 门禁（命中高危返回退出码 2）
+# 终端体检 + CI 门禁（命中高危返回退出码 2）
 node packages/cli/dist/bin.js check --fail-on high --cwd <目标仓库路径>
+```
 
-# 2. 启动本地交互式 Web 审查台（严格绑定 127.0.0.1 + 一次性 Bearer Token）
+### 2. 启动本地交互式 Web 审查台（`diffsonar ui`）
+
+```bash
+# 严格绑定 127.0.0.1 + 一次性 Bearer Token
 node packages/cli/dist/bin.js ui --cwd <目标仓库路径>
 ```
 
-### 接入 MCP 客户端（Cursor / Claude Code / Antigravity）
+<p align="center">
+  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar 本地审查台 — 语义阅读导游、AI 风险雷达与 Split 并排对比" width="100%" />
+  <br />
+  <em>本地 Web 审查台：左侧语义阅读导游、顶部 AI 风险雷达（支持一键加入待修队列）与右侧 Split 并排代码对比。</em>
+</p>
+
+### 3. 接入 MCP 客户端（Cursor / Claude Code / Antigravity）
 
 ```json
 {
@@ -78,6 +83,12 @@ node packages/cli/dist/bin.js ui --cwd <目标仓库路径>
   }
 }
 ```
+
+<p align="center">
+  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — 结构化 XML Prompt 与 MCP 双向同步" width="100%" />
+  <br />
+  <em>Agent 双向修复闭环抽屉：实时 MCP 连接状态、待处理批注队列，以及可直接同步给 Claude Code / Cursor / Antigravity 的结构化 XML Prompt 预览。</em>
+</p>
 
 ---
 
