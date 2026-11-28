@@ -4,6 +4,11 @@
   "description": "Local-first deterministic semantic code review, AI risk radar, and MCP feedback loop.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LSY456/DiffSonar.git",
+    "directory": "packages/cli"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {

@@ -1,5 +1,8 @@
 # DiffSonar
 
+[![CI](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml/badge.svg)](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 > **Local-first, deterministic semantic code review & AI risk radar for the agentic coding era.**
 > 面向 AI 编程时代的本地优先、确定性语义 Code Review 与风险雷达引擎。
 

@@ -4,6 +4,11 @@
   "description": "TypeScript and JavaScript language plugin for DiffSonar.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LSY456/DiffSonar.git",
+    "directory": "packages/plugin-ts"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
