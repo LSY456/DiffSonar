@@ -1,0 +1,28 @@
+name: Bug Report
+description: 报告 DiffSonar 的功能异常或崩溃
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述发生了什么，以及你期望的行为。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 运行 `diffsonar check ...`
+        2. 出现错误...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      placeholder: "OS / Node.js 版本 / Git 版本 / DiffSonar 版本"
+    validations:
+      required: true

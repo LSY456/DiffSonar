@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/core" },
+    { "path": "./packages/plugin-ts" },
+    { "path": "./packages/plugin-python" },
+    { "path": "./packages/cli" },
+    { "path": "./packages/web" }
+  ]
+}

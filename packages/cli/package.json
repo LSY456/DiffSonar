@@ -1,0 +1,24 @@
+{
+  "name": "diffsonar",
+  "version": "0.1.0-alpha.0",
+  "description": "Local-first deterministic semantic code review, AI risk radar, and MCP feedback loop.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "diffsonar": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@diffsonar/core": "workspace:*",
+    "@diffsonar/plugin-python": "workspace:*",
+    "@diffsonar/plugin-ts": "workspace:*"
+  }
+}

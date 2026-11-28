@@ -1,0 +1,95 @@
+# DiffSonar 项目主路线与里程碑计划（Roadmap）
+
+本路线图采用 **增量交付（Incremental Delivery）** 原则：每个 Phase 结束都必须产出**可独立运行、可测试、可展示**的里程碑版本，杜绝“写了一个月还跑不起来”。
+
+---
+
+## Phase 0：工程基建与规范落地（Day 1 – Day 3）
+
+**目标**：建立达到行业主流开源项目标准的 Monorepo 骨架与自动化质量门禁。
+
+- [x] 初始化 `pnpm workspace` Monorepo（`packages/core`, `packages/plugin-ts`, `packages/plugin-python`, `packages/cli`, `packages/web`）
+- [x] 配置统一 TypeScript 严格模式（`tsconfig.base.json`：`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`）
+- [x] 接入代码质量与提交规范：Biome（格式化 + Lint）、Vitest（测试框架）、Conventional Commits 校验
+- [x] 验证 `web-tree-sitter` + TypeScript/Python `.wasm` 在 Windows/Node 24 下零编译启动并写入冒烟测试
+- [x] 搭建 GitHub Actions 基础 CI 模板（`typecheck` + `lint` + `test` + 跨平台 Windows/Linux/macOS 矩阵）
+
+**Phase 0 验收标准（DoD）**：`pnpm test && pnpm typecheck && pnpm lint` 全绿，`web-tree-sitter` 冒烟测试在 `< 100ms` 内通过。
+
+---
+
+## Phase 1：`v0.1.0-alpha` — Core 语义引擎 + 12 条风险规则 + CLI 体检工具（Week 1）
+
+**目标**：跑通无 UI 的核心引擎与命令行体检报告，做到**自己今天就能在日常开发和 CI 中用起来**。
+
+- [ ] **Git Adapter**：解析 `working`（含未跟踪新文件）、`staged`、`range` Diff，提取 Before/After 快照与行级 Hunk
+- [ ] **语言插件接口 + 两大内置插件**：
+  - `plugin-ts`（`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`）：`.scm` 符号查询 + 导出/签名/断言/异常提取
+  - `plugin-python`（`.py`）：`.scm` 符号查询 + 类/函数/装饰器/断言/异常提取
+- [ ] **Semantic Differ & 噪音识别器**：符号级变更分类（新增/修改/删除/签名变更/纯搬家/纯格式噪音/Import 噪音）
+- [ ] **确定性风险引擎**：完整实现 `SPEC-002` 中除需跨文件反查外的 **10 条单文件/配置风险规则** + 全量正反例 Fixture 单测
+- [ ] **CLI 输出（`diffsonar check`）**：
+  - 终端高可读彩色报告（风险分级汇总 + 噪音折叠比例 + 源码证据片段）
+  - `--json` 输出严格符合 `ReviewReport v1` 契约
+  - `--fail-on critical|high` 退出码支持（天然可作 Pre-commit / CI Gate）
+
+**Phase 1 验收标准（DoD）**：核心规则单元测试覆盖率 >= 85%；在真实中型 TS/Python 仓库的 20 文件 Diff 上运行 `< 250ms`。
+
+---
+
+## Phase 2：`v0.2.0-beta` — 本地交互式 Web Review 台 + 单块精准回滚（Week 2）
+
+**目标**：打造“3 秒看懂价值”的交互式审查界面，彻底取代平铺 `git diff` 审 AI 代码的痛苦体验。
+
+- [ ] **本地安全服务（`diffsonar ui`）**：绑定 `127.0.0.1` + 一次性 Bearer Token + Origin 校验 + 文件变动 WebSocket 热推送
+- [ ] **顶部 AI 风险雷达面板**：按 `critical / high / medium` 展示风险卡片，点击直接定位到对应符号与行号
+- [ ] **语义导游左侧栏**：按“风险 → 契约 → 核心逻辑 → 测试 → 已折叠噪音”分组展示符号变更，支持一键切换“语义视图 / 文件树视图”
+- [ ] **增强型 Diff 视图（Shiki 高亮）**：
+  - 支持 Split / Unified 切换
+  - 纯格式/搬家噪音块默认收起，显示“已折叠 X% 噪音”统计条
+  - **函数 / Hunk 级精准回滚（Revert）**：底层安全执行局部 patch 反向应用，附带一键 Undo 恢复栈
+- [ ] **行内批注与一键复制 Prompt**：支持在任意风险项或代码行写 Review Comment，一键生成紧凑结构化 Markdown/XML 粘贴给 Cursor / Claude Code
+
+**Phase 2 验收标准（DoD）**：作者本人连续 3 天用 `diffsonar ui` 审查自己 Vibe Coding 产生的所有改动，记录并修复所有真实 UX 摩擦点。
+
+---
+
+## Phase 3：`v0.3.0-rc` — 局部影响面图谱 + MCP 双向闭环（Week 3）
+
+**目标**：补齐与竞品拉开代差的两大护城河能力——**Blast Radius 反查** 与 **MCP 自动化审查闭环**。
+
+- [ ] **局部 Blast Radius 引擎**：
+  - 集成 `git grep` 极速预筛 + Tree-sitter 二次精确 AST 引用校验
+  - 完成 `DS-API-001`（签名破坏 + 未更新下游调用方列表）与 `DS-API-003`（核心逻辑修改缺测试关联）
+- [ ] **交互式影响面视图（`@xyflow/react`）**：点击任意变更函数，展示 1~2 跳上游 Callers / 下游依赖 / 关联测试节点，红黄绿直观标明风险与同步状态
+- [ ] **内置 MCP Server（`diffsonar mcp`）**：
+  - 实现 `get_diff_summary`、`get_risk_findings`、`get_pending_review_comments`、`mark_review_item_addressed`
+  - 实测接入 Claude Code / Cursor / Antigravity，跑通“Web UI 留批注 → Agent 自动拉取修复 → 网页 WebSocket 自动变绿”完整闭环
+- [ ] **配置系统**：支持 `.diffsonarrc.json` 自定义规则等级、忽略目录与敏感路径清单
+
+**Phase 3 验收标准（DoD）**：在含 1000+ 文件的开源项目上实测 Blast Radius 检索 `< 300ms`；完整录制 MCP 闭环端到端演示。
+
+---
+
+## Phase 4：`v0.4.0` / `v1.0.0` — 基准实测、打磨与正式开源发布（Week 4）
+
+**目标**：以专业开源产品标准发布至 npm 与 GitHub，获取第一批真实社区用户和反馈。
+
+- [ ] **真实仓库公开 Benchmark**：选取 5~8 个知名开源仓库（如 FastAPI、Next.js、LangGraph、Vite 等）的真实复杂 PR，实测并公开：解析耗时、噪音压缩比、真实风险命中率与误报率
+- [ ] **零门槛体验打磨**：确保 `npx diffsonar` 在 Windows / macOS / Linux 下零报错秒开；完善 `--help`、错误提示与空 Diff 友好引导
+- [ ] **高传播力开源门面**：
+  - 中英双语 README + 架构图 + 竞品对比表
+  - **30 秒无废话高清演示 GIF**（聚焦“AI 吐出 15 文件大改 → 一秒扫出删断言与断链调用 → 点一下回滚或通过 MCP 让 Agent 自动修绿”）
+  - 完善 `CONTRIBUTING.md`（特别写明“如何用 1 个 `.scm` 文件贡献一门新语言插件”）
+- [ ] **社区首发与收集反馈**：发布 npm 正式包，在 GitHub / V2EX / 掘金 / Reddit (`r/ClaudeCode`, `r/cursor`, `r/programming`) / Hacker News (`Show HN`) 分享技术实现与开源地址
+
+---
+
+## Phase 5+（v1.x 生态扩张 & 演进触发条件）
+
+- **多语言插件矩阵**：基于 `ADR-0002` 插件规范，依次发布 `@diffsonar/plugin-go`、`@diffsonar/plugin-rust`、`@diffsonar/plugin-java`
+- **多端集成形态**：
+  - **VS Code 扩展**（复用 `packages/core`，零进程开销内嵌侧边栏风险雷达与单块审批）
+  - **GitHub Action（`diffsonar-action`）**：PR 打开自动在评论区输出风险雷达表 + 噪音折叠统计 + Blast Radius 影响面摘要
+- **可选 LLM 增强层（Opt-in）**：作为纯可选插件提供“改动业务意图一句话导读”，永不强绑定核心静态引擎
+- **Rust 内核演进触发条件（量化标准）**：仅当真实社区场景中出现大量 500+ 变更文件或 10 万+ 文件超大 Monorepo 且 TS 引擎 P95 耗时超过 `1.5s` 时，依据 `ADR-0001` 契约将 `packages/core` 热路径平滑替换为 Rust (`napi-rs`)，保持 `.scm` 插件与上层零破坏升级
