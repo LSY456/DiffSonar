@@ -95,20 +95,43 @@ node packages/cli/dist/bin.js ui --cwd /path/to/your-repo
 
 ### 4. Connect Your Coding Agent via MCP (`diffsonar mcp`)
 
-Add to your Cursor / Claude Code / Antigravity MCP config:
+DiffSonar ships with a built-in, zero-dependency **stdio JSON-RPC 2.0 MCP Server** so your coding agent can read your review queue and mark items `ADDRESSED` automatically.
 
-```json
-{
-  "mcpServers": {
-    "diffsonar": {
-      "command": "node",
-      "args": ["/absolute/path/to/DiffSonar/packages/cli/dist/bin.js", "mcp", "--cwd", "/path/to/your-repo"]
+#### Option A: One-Click Setup from the Web UI (Recommended)
+
+Open `diffsonar ui`, click **`Connect MCP`** in the top-right bar, choose your client (**Cursor / Antigravity**, **Claude Code CLI**, or **VS Code**), and either **copy the pre-filled config** or click **Write `.cursor/mcp.json` / `.mcp.json` / `.vscode/mcp.json`** (safely merges without overwriting your existing MCP servers).
+
+#### Option B: Manual Setup by Client
+
+- **Cursor / Antigravity / Windsurf / Cline** (`.cursor/mcp.json` or client MCP settings):
+  ```json
+  {
+    "mcpServers": {
+      "diffsonar": {
+        "command": "node",
+        "args": ["/absolute/path/to/DiffSonar/packages/cli/dist/bin.js", "mcp", "--cwd", "/path/to/your-repo"]
+      }
     }
   }
-}
-```
+  ```
+- **Claude Code CLI** (one-liner or `.mcp.json`):
+  ```bash
+  claude mcp add diffsonar -- node "/absolute/path/to/DiffSonar/packages/cli/dist/bin.js" mcp --cwd "/path/to/your-repo"
+  ```
+- **VS Code Copilot / Agent** (`.vscode/mcp.json`):
+  ```json
+  {
+    "servers": {
+      "diffsonar": {
+        "type": "stdio",
+        "command": "node",
+        "args": ["/absolute/path/to/DiffSonar/packages/cli/dist/bin.js", "mcp", "--cwd", "/path/to/your-repo"]
+      }
+    }
+  }
+  ```
 
-Exposed MCP tools: `get_diff_summary`, `get_risk_findings`, `get_pending_review_comments`, `mark_review_item_addressed`.
+**How to trigger the automated loop:** Queue risks (`+ Queue AI Fix`) or add inline comments (`+`) in `diffsonar ui`, then tell your agent: *"Use diffsonar MCP to fetch pending review comments and fix them."* Exposed tools: `get_diff_summary`, `get_risk_findings`, `get_pending_review_comments`, `mark_review_item_addressed`.
 
 <p align="center">
   <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — Structured XML Prompt & MCP Sync" width="100%" />

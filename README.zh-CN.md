@@ -71,18 +71,49 @@ node packages/cli/dist/bin.js ui --cwd <目标仓库路径>
   <em>本地 Web 审查台：左侧语义阅读导游、顶部 AI 风险雷达（支持一键加入待修队列）与右侧 Split 并排代码对比。</em>
 </p>
 
-### 3. 接入 MCP 客户端（Cursor / Claude Code / Antigravity）
+### 3. 接入 MCP 客户端（全自动双向修复闭环）
 
-```json
-{
-  "mcpServers": {
-    "diffsonar": {
-      "command": "node",
-      "args": ["D:/diffsonar/packages/cli/dist/bin.js", "mcp", "--cwd", "你的项目路径"]
+DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI 编程工具读取配置后自动拉起通信，无需手动常驻终端服务。
+
+#### 方式 A：在 Web UI 中一键快捷接入（推荐）
+
+启动 `diffsonar ui` 后，点击右上角 **`接入 MCP`** 按钮，系统会自动填好你本机真实的绝对路径：
+- 支持在 **Cursor / Antigravity / 通用**、**Claude Code CLI**、**VS Code** 三个标签间一键切换；
+- 支持 **一键复制配置 / 命令**，或直接点击 **一键写入 `.cursor/mcp.json` / `.mcp.json` / `.vscode/mcp.json`**（无损合并，保留你原有的其他 MCP Server）。
+
+#### 方式 B：按客户端手动配置
+
+- **Cursor / Antigravity / Windsurf / Cline**（项目根目录 `.cursor/mcp.json` 或客户端 MCP 设置）：
+  ```json
+  {
+    "mcpServers": {
+      "diffsonar": {
+        "command": "node",
+        "args": ["D:/diffsonar/packages/cli/dist/bin.js", "mcp", "--cwd", "你的项目路径"]
+      }
     }
   }
-}
-```
+  ```
+- **Claude Code CLI**（终端一键注册或写入项目 `.mcp.json`）：
+  ```bash
+  claude mcp add diffsonar -- node "D:/diffsonar/packages/cli/dist/bin.js" mcp --cwd "你的项目路径"
+  ```
+- **VS Code Copilot / Agent**（项目根目录 `.vscode/mcp.json`）：
+  ```json
+  {
+    "servers": {
+      "diffsonar": {
+        "type": "stdio",
+        "command": "node",
+        "args": ["D:/diffsonar/packages/cli/dist/bin.js", "mcp", "--cwd", "你的项目路径"]
+      }
+    }
+  }
+  ```
+
+**跑通闭环只需一步**：在 `diffsonar ui` 中点击 `+ 加入 AI 修复` 或对代码行点 `+` 写行内批注，然后直接在 AI 对话框说：**“请调用 diffsonar MCP 拉取待处理审查批注并修复”**。Agent 修复完成后会自动调用 `mark_review_item_addressed` 回标，页面通过 SSE 实时更新为绿色 `已处理`。
+
+暴露的 4 个 MCP 工具：`get_diff_summary`、`get_risk_findings`、`get_pending_review_comments`、`mark_review_item_addressed`。
 
 <p align="center">
   <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — 结构化 XML Prompt 与 MCP 双向同步" width="100%" />
