@@ -2,6 +2,7 @@ import { LanguageRegistry, REVIEW_REPORT_SCHEMA_VERSION } from '@diffsonar/core'
 import { pythonLanguagePlugin } from '@diffsonar/plugin-python';
 import { tsPlugins } from '@diffsonar/plugin-ts';
 import { type CliIO, runCheckCommand } from './commands/check.js';
+import { runUiCommand } from './commands/ui.js';
 
 export const CLI_VERSION = '0.1.0-alpha.0';
 
@@ -26,7 +27,7 @@ export function formatHelpText(): string {
     '',
     'Usage:',
     '  diffsonar check [options]   Analyze current diff and print risk report',
-    '  diffsonar ui [options]      Launch local interactive review UI (Phase 2)',
+    '  diffsonar ui [options]      Launch local interactive review UI (127.0.0.1)',
     '  diffsonar mcp               Start local MCP server over stdio (Phase 3)',
     '',
     'Check Options:',
@@ -74,6 +75,9 @@ export async function runCli(
     if (command === 'check') {
       return await runCheckCommand(rest, createDefaultRegistry(), io, cwd);
     }
+    if (command === 'ui') {
+      return await runUiCommand(rest, createDefaultRegistry(), io, cwd);
+    }
     io.stderr(
       `Command "${command}" is scheduled for upcoming milestones. Run "diffsonar --help" for details.\n`,
     );
@@ -86,4 +90,12 @@ export async function runCli(
 }
 
 export { parseCheckArgs, runCheckCommand, shouldFailGate } from './commands/check.js';
+export { parseUiArgs, runUiCommand } from './commands/ui.js';
 export { formatTerminalReport } from './formatters/terminal.js';
+export {
+  formatAgentPrompt,
+  type ReviewComment,
+  type RunningUiServer,
+  startUiServer,
+  type UiServerOptions,
+} from './server/ui-server.js';

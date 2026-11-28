@@ -18,8 +18,14 @@ const SEVERITY_WEIGHT: Record<RiskSeverity, number> = {
 const CONFIG_DEP_PATTERN =
   /(^|\/)(package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|pyproject\.toml|requirements.*\.txt|Dockerfile.*|Makefile|tsconfig.*\.json|biome\.json|\.github\/workflows\/.*)$/i;
 
+const DOCS_FILE_PATTERN = /(^|\/)(docs\/.*|.*\.(md|mdx|rst|txt)|LICENSE|CHANGELOG.*)$/i;
+
 function isConfigOrDepFile(filePath: string): boolean {
   return CONFIG_DEP_PATTERN.test(filePath.replace(/\\/g, '/'));
+}
+
+function isDocsFile(filePath: string): boolean {
+  return DOCS_FILE_PATTERN.test(filePath.replace(/\\/g, '/'));
 }
 
 function maxSeverityWeight(unit: SemanticUnit, riskById: Map<string, RiskFinding>): number {
@@ -49,6 +55,7 @@ export function buildReadingOrder(
     contracts: [],
     core_logic: [],
     tests: [],
+    docs: [],
     config_deps: [],
     collapsed_noise: [],
   };
@@ -57,6 +64,7 @@ export function buildReadingOrder(
     const plugin = registry.resolveForFile(file.filePath);
     const isTest = plugin?.isTestFile(file.filePath) ?? false;
     const isConfig = isConfigOrDepFile(file.filePath);
+    const isDoc = isDocsFile(file.filePath);
 
     for (const unit of file.units) {
       const severity = maxSeverityWeight(unit, riskById);
@@ -66,6 +74,8 @@ export function buildReadingOrder(
         buckets.collapsed_noise.push(unit);
       } else if (isConfig) {
         buckets.config_deps.push(unit);
+      } else if (isDoc) {
+        buckets.docs.push(unit);
       } else if (isTest) {
         buckets.tests.push(unit);
       } else if (
@@ -97,6 +107,7 @@ export function buildReadingOrder(
     { kind: 'contracts', title: 'Public Contracts & Signatures', defaultCollapsed: false },
     { kind: 'core_logic', title: 'Core Logic Changes', defaultCollapsed: false },
     { kind: 'tests', title: 'Tests', defaultCollapsed: false },
+    { kind: 'docs', title: 'Documentation', defaultCollapsed: false },
     { kind: 'config_deps', title: 'Config & Dependencies', defaultCollapsed: false },
     {
       kind: 'collapsed_noise',

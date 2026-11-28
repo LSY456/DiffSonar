@@ -35,6 +35,9 @@ importers:
       '@diffsonar/plugin-ts':
         specifier: workspace:*
         version: link:../plugin-ts
+      '@diffsonar/web':
+        specifier: workspace:*
+        version: link:../web
 
   packages/core:
     dependencies:

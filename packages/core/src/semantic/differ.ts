@@ -314,40 +314,67 @@ export function buildSemanticFileDiff(
   }
 
   // 5. Capture any remaining hunks not covered by named symbols (imports / top-level / non-AST files)
+  // Consolidate fragmented noise hunks of the same kind within a file into a single clean unit.
   const unassignedHunks = rawFile.hunks.filter((h) => !assignedHunkIds.has(h.id));
+  const noiseBuckets = new Map<'noise_import' | 'noise_format', DiffHunk[]>();
+
   for (const hunk of unassignedHunks) {
     const pureImport = isPureImportHunk(hunk);
     const pureFormat = !pureImport && isPureWhitespaceOrCommentHunk(hunk);
-    const isNoise = pureImport || pureFormat;
 
-    const changeKind: SemanticChangeKind = pureImport
-      ? 'noise_import'
-      : pureFormat
-        ? 'noise_format'
-        : rawFile.status === 'added'
-          ? 'added'
-          : rawFile.status === 'deleted'
-            ? 'deleted'
-            : 'logic_modified';
+    if (pureImport || pureFormat) {
+      const bucketKey = pureImport ? 'noise_import' : 'noise_format';
+      const list = noiseBuckets.get(bucketKey) ?? [];
+      list.push(hunk);
+      noiseBuckets.set(bucketKey, list);
+      continue;
+    }
+
+    const changeKind: SemanticChangeKind =
+      rawFile.status === 'added'
+        ? 'added'
+        : rawFile.status === 'deleted'
+          ? 'deleted'
+          : 'logic_modified';
 
     units.push({
-      id: makeUnitId(
-        rawFile.filePath,
-        pureImport ? 'imports' : 'top_level',
-        'top_level',
-        unitCounter++,
-      ),
+      id: makeUnitId(rawFile.filePath, 'top_level', 'top_level', unitCounter++),
       filePath: rawFile.filePath,
       language,
-      kind: pureImport ? 'import' : 'top_level',
-      name: pureImport ? 'imports' : `${rawFile.filePath}:${hunk.newStart}`,
+      kind: 'top_level',
+      name: `${rawFile.filePath}:${hunk.newStart}`,
       changeKind,
       exported: false,
-      isNoise,
+      isNoise: false,
       riskIds: [],
       beforeRange: hunk.oldLines > 0 ? hunkOldRange(hunk) : undefined,
       afterRange: hunk.newLines > 0 ? hunkNewRange(hunk) : undefined,
       hunkIds: [hunk.id],
+    });
+  }
+
+  for (const [noiseKind, hunks] of noiseBuckets.entries()) {
+    const first = hunks[0];
+    const last = hunks[hunks.length - 1];
+    if (!first || !last) {
+      continue;
+    }
+    units.push({
+      id: makeUnitId(rawFile.filePath, noiseKind, 'top_level', unitCounter++),
+      filePath: rawFile.filePath,
+      language,
+      kind: noiseKind === 'noise_import' ? 'import' : 'top_level',
+      name:
+        noiseKind === 'noise_import'
+          ? `${rawFile.filePath} (imports)`
+          : `${rawFile.filePath} (${hunks.length} formatting hunk${hunks.length > 1 ? 's' : ''})`,
+      changeKind: noiseKind,
+      exported: false,
+      isNoise: true,
+      riskIds: [],
+      beforeRange: [hunkOldRange(first)[0], hunkOldRange(last)[1]],
+      afterRange: [hunkNewRange(first)[0], hunkNewRange(last)[1]],
+      hunkIds: hunks.map((h) => h.id),
     });
   }
 

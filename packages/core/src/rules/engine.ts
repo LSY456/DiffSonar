@@ -82,8 +82,20 @@ export function evaluateFileRisks(
         attached = true;
       }
     }
-    if (!attached && fileDiff.units[0]) {
-      fileDiff.units[0].riskIds.push(finding.id);
+    if (!attached) {
+      fileDiff.units.push({
+        id: `unit_risk_${finding.id}`,
+        filePath: fileDiff.filePath,
+        language: fileDiff.language,
+        kind: 'top_level',
+        name: `${fileDiff.filePath}:${finding.lineRange[0]}`,
+        changeKind: fileDiff.status === 'added' ? 'added' : 'logic_modified',
+        exported: false,
+        isNoise: false,
+        riskIds: [finding.id],
+        afterRange: finding.lineRange,
+        hunkIds: fileDiff.hunks.map((h) => h.id),
+      });
     }
   }
 

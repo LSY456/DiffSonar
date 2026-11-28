@@ -192,6 +192,14 @@ describe('Deterministic AI Risk Rules (Positive & Negative Fixtures)', () => {
       'const mock = {} as any;',
     );
     expect(testFile.risks.some((r) => r.ruleId === 'DS-TYPE-002')).toBe(false);
+
+    // Negative: string literal containing "// @ts-ignore" should NOT trigger DS-TYPE-001
+    const stringLiteral = await analyzeFixture(
+      'src/example.ts',
+      undefined,
+      "export const sample = '// @ts-ignore\\nconst x = 1;';\n",
+    );
+    expect(stringLiteral.risks.some((r) => r.ruleId === 'DS-TYPE-001')).toBe(false);
   });
 
   it('DS-API-002: catches removed or renamed public exports', async () => {

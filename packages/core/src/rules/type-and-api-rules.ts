@@ -1,4 +1,6 @@
+import type { Node } from 'web-tree-sitter';
 import type { LineRange, RiskFinding } from '../contracts/review-report.js';
+import type { ParsedDocument } from '../parser/tree-sitter.js';
 import {
   createFinding,
   extractLinesSnippet,
@@ -6,6 +8,33 @@ import {
   type RiskRuleContext,
   rangeHasAddedLine,
 } from './types.js';
+
+const COMMENT_AST_TYPES = new Set(['comment', 'line_comment', 'block_comment']);
+
+function collectAstComments(doc: ParsedDocument): Array<{ text: string; range: LineRange }> {
+  const comments: Array<{ text: string; range: LineRange }> = [];
+  const stack: Node[] = [doc.rootNode];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) {
+      continue;
+    }
+    if (COMMENT_AST_TYPES.has(node.type)) {
+      comments.push({
+        text: node.text,
+        range: [node.startPosition.row + 1, node.endPosition.row + 1],
+      });
+      continue;
+    }
+    for (let i = node.childCount - 1; i >= 0; i -= 1) {
+      const child = node.child(i);
+      if (child) {
+        stack.push(child);
+      }
+    }
+  }
+  return comments;
+}
 
 const SUPPRESSION_PATTERNS: Array<{ regex: RegExp; label: string; fileWide?: boolean }> = [
   { regex: /@ts-nocheck\b/, label: '@ts-nocheck', fileWide: true },
@@ -28,22 +57,65 @@ export const suppressionDirectiveRule: RiskRule = {
       return [];
     }
 
-    const lines = ctx.rawFile.afterContent.replace(/\r\n/g, '\n').split('\n');
     const findings: RiskFinding[] = [];
+    const seenLines = new Set<number>();
 
+    // Prefer AST comment nodes for parsed languages to avoid false positives in string literals
+    if (ctx.afterDoc) {
+      for (const comment of collectAstComments(ctx.afterDoc)) {
+        if (!rangeHasAddedLine(comment.range, ctx.lineStats.addedLineNumbers)) {
+          continue;
+        }
+        const lineNum = comment.range[0];
+        if (seenLines.has(lineNum)) {
+          continue;
+        }
+        for (const pattern of SUPPRESSION_PATTERNS) {
+          const match = pattern.regex.exec(comment.text);
+          if (!match) {
+            continue;
+          }
+          seenLines.add(lineNum);
+          const trailing = comment.text
+            .slice(match.index + match[0].length)
+            .replace(/\*\/$/, '')
+            .trim();
+          const hasReason = trailing.length >= 8;
+          const severity = pattern.fileWide || !hasReason ? 'high' : 'medium';
+
+          findings.push(
+            createFinding({
+              ruleId: 'DS-TYPE-001',
+              severity,
+              category: 'type-safety',
+              title: `Added ${pattern.label} suppression directive`,
+              summary: pattern.fileWide
+                ? `File-wide check suppression "${pattern.label}" disables static safety across the file.`
+                : hasReason
+                  ? `Inline suppression "${pattern.label}" added at line ${lineNum}.`
+                  : `Unexplained "${pattern.label}" added at line ${lineNum} without justification.`,
+              filePath: ctx.rawFile.filePath,
+              lineRange: comment.range,
+              evidence: { afterSnippet: comment.text.trim() },
+              suggestedFixPrompt: `Fix the underlying type/lint issue at ${ctx.rawFile.filePath}:${lineNum} instead of suppressing it with "${pattern.label}".`,
+            }),
+          );
+          break;
+        }
+      }
+      return findings;
+    }
+
+    const lines = ctx.rawFile.afterContent.replace(/\r\n/g, '\n').split('\n');
     for (const lineNum of ctx.lineStats.addedLineNumbers) {
       const lineText = lines[lineNum - 1];
       if (!lineText) {
         continue;
       }
-      // Only match inside actual comment tokens to avoid flagging string literals in tests/code
-      const commentStart =
-        ctx.plugin?.id === 'python'
-          ? lineText.indexOf('#')
-          : Math.min(
-              lineText.includes('//') ? lineText.indexOf('//') : Number.POSITIVE_INFINITY,
-              lineText.includes('/*') ? lineText.indexOf('/*') : Number.POSITIVE_INFINITY,
-            );
+      const commentStart = Math.min(
+        lineText.includes('//') ? lineText.indexOf('//') : Number.POSITIVE_INFINITY,
+        lineText.includes('#') ? lineText.indexOf('#') : Number.POSITIVE_INFINITY,
+      );
       if (!Number.isFinite(commentStart) || commentStart < 0) {
         continue;
       }

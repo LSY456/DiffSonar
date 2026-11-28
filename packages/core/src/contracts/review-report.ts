@@ -132,6 +132,7 @@ export type ReadingGroupKind =
   | 'contracts'
   | 'core_logic'
   | 'tests'
+  | 'docs'
   | 'config_deps'
   | 'collapsed_noise';
 

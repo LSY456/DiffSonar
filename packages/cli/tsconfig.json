@@ -5,6 +5,11 @@
     "outDir": "dist",
     "composite": true
   },
-  "references": [{ "path": "../core" }, { "path": "../plugin-ts" }, { "path": "../plugin-python" }],
+  "references": [
+    { "path": "../core" },
+    { "path": "../plugin-ts" },
+    { "path": "../plugin-python" },
+    { "path": "../web" }
+  ],
   "include": ["src/**/*.ts"]
 }

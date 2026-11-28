@@ -37,7 +37,6 @@ export {
   resolveRepoRoot,
   runGit,
 } from './git/adapter.js';
-
 export {
   buildHunkId,
   createFullFileAddedHunk,
@@ -47,6 +46,15 @@ export {
   normalizeGitPath,
   parseUnifiedDiff,
 } from './git/diff-parser.js';
+export {
+  assertInsideRepo,
+  buildUnifiedPatchForHunks,
+  type RevertHunksOptions,
+  type RevertHunksResult,
+  type RevertUndoEntry,
+  RevertUndoStack,
+  revertHunks,
+} from './git/revert.js';
 
 export {
   type ParsedDocument,

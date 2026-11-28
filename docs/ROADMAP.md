@@ -41,14 +41,13 @@
 
 **目标**：打造“3 秒看懂价值”的交互式审查界面，彻底取代平铺 `git diff` 审 AI 代码的痛苦体验。
 
-- [ ] **本地安全服务（`diffsonar ui`）**：绑定 `127.0.0.1` + 一次性 Bearer Token + Origin 校验 + 文件变动 WebSocket 热推送
-- [ ] **顶部 AI 风险雷达面板**：按 `critical / high / medium` 展示风险卡片，点击直接定位到对应符号与行号
-- [ ] **语义导游左侧栏**：按“风险 → 契约 → 核心逻辑 → 测试 → 已折叠噪音”分组展示符号变更，支持一键切换“语义视图 / 文件树视图”
-- [ ] **增强型 Diff 视图（Shiki 高亮）**：
-  - 支持 Split / Unified 切换
+- [x] **本地安全服务（`diffsonar ui`）**：绑定 `127.0.0.1` + 一次性 Bearer Token + Origin 校验 + 文件变动 SSE 实时推送
+- [x] **顶部 AI 风险雷达面板**：按 `critical / high / medium` 展示风险卡片，支持一键加入 Agent 修复队列
+- [x] **语义导游左侧栏**：按“风险 → 契约 → 核心逻辑 → 测试 → 文档 → 配置 → 已折叠噪音”分组展示符号变更，支持一键切换“语义视图 / 文件树视图”
+- [x] **增强型 Diff 视图**：
   - 纯格式/搬家噪音块默认收起，显示“已折叠 X% 噪音”统计条
   - **函数 / Hunk 级精准回滚（Revert）**：底层安全执行局部 patch 反向应用，附带一键 Undo 恢复栈
-- [ ] **行内批注与一键复制 Prompt**：支持在任意风险项或代码行写 Review Comment，一键生成紧凑结构化 Markdown/XML 粘贴给 Cursor / Claude Code
+- [x] **行内批注与一键复制 Prompt**：支持在任意风险项或代码行写 Review Comment，一键生成紧凑结构化 Markdown/XML 粘贴给 Cursor / Claude Code
 
 **Phase 2 验收标准（DoD）**：作者本人连续 3 天用 `diffsonar ui` 审查自己 Vibe Coding 产生的所有改动，记录并修复所有真实 UX 摩擦点。
 
