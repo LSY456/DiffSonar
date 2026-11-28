@@ -175,7 +175,8 @@ export const secretAndDangerousExecRule: RiskRule = {
         }
       }
 
-      if (matchedSecret || ctx.isTestFile || ctx.afterDoc) {
+      const isDocFile = /\.(md|mdx|rst|txt)$/i.test(normalizedPath);
+      if (matchedSecret || ctx.isTestFile || ctx.afterDoc || isDocFile) {
         continue;
       }
 

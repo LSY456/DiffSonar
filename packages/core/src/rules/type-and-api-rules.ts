@@ -56,6 +56,10 @@ export const suppressionDirectiveRule: RiskRule = {
     if (!ctx.rawFile.afterContent) {
       return [];
     }
+    // 跳过 Markdown / 纯文本文档，避免将说明文档中的规则示例误报为代码抑制注释
+    if (/\.(md|mdx|rst|txt)$/i.test(ctx.rawFile.filePath)) {
+      return [];
+    }
 
     const findings: RiskFinding[] = [];
     const seenLines = new Set<number>();
