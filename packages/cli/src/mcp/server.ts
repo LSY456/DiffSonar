@@ -13,7 +13,8 @@ import {
   updateAgentSyncStatus,
 } from '../session/store.js';
 
-const MCP_PROTOCOL_VERSION = '2025-03-26';
+const SUPPORTED_MCP_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']);
+const DEFAULT_MCP_PROTOCOL_VERSION = '2025-03-26';
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -174,11 +175,19 @@ export async function handleMcpMessage(
       }
     }
 
+    const requestedVersion =
+      typeof request.params?.protocolVersion === 'string'
+        ? request.params.protocolVersion
+        : DEFAULT_MCP_PROTOCOL_VERSION;
+    const negotiatedVersion = SUPPORTED_MCP_PROTOCOLS.has(requestedVersion)
+      ? requestedVersion
+      : DEFAULT_MCP_PROTOCOL_VERSION;
+
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
+        protocolVersion: negotiatedVersion,
         capabilities: { tools: {} },
         serverInfo: {
           name: 'diffsonar',
