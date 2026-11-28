@@ -12,10 +12,12 @@ describe('@diffsonar/web rendered UI integrity', () => {
   it('renders complete redesigned HTML shell with dual theme, Split/Unified toggle, and drawer', () => {
     const html = renderReviewAppHtml();
     expect(html).toContain('data-theme="dark"');
+    expect(html).toContain('id="langToggle"');
     expect(html).toContain('id="themeToggle"');
     expect(html).toContain('id="searchInput"');
     expect(html).toContain('id="agentDrawer"');
     expect(html).toContain('id="confirmModal"');
+    expect(html).toContain('AI 风险雷达');
     expect(html).toContain('Blast Radius Impact Graph');
   });
 });

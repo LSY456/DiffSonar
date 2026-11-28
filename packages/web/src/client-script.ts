@@ -1,11 +1,15 @@
+import { renderI18nBundle } from './i18n.js';
+
 /**
- * DiffSonar Web 审查台客户端交互脚本。
+ * DiffSonar Web 审查台客户端交互脚本（全面支持简体中文 / English 双语实时切换）。
  * 保持纯原生零依赖实现，内置轻量语法高亮、词级 Diff、Split/Unified 切换、
  * 行内评论编辑器、交互式 Blast Radius 图谱、应用内确认弹窗与右侧 Agent 反馈抽屉。
  */
 export function renderClientScript(): string {
   return `
 (() => {
+  ${renderI18nBundle()}
+
   // 1. 提取一次性 Bearer Token 并立即从地址栏擦除，避免截屏或历史记录泄露
   const currentUrl = new URL(window.location.href);
   const TOKEN = currentUrl.searchParams.get('token') || '';
@@ -16,6 +20,7 @@ export function renderClientScript(): string {
 
   // 2. 应用全局状态
   const state = {
+    lang: detectInitialLang(),  // 'zh' | 'en'
     report: null,
     undoCount: 0,
     comments: [],
@@ -34,6 +39,76 @@ export function renderClientScript(): string {
     flashLine: null,
   };
 
+  function dict() {
+    return I18N[state.lang] || I18N.zh;
+  }
+
+  function t(key, vars) {
+    let text = dict()[key] || I18N.en[key] || key;
+    if (vars) {
+      for (const k of Object.keys(vars)) {
+        text = text.replaceAll('{' + k + '}', String(vars[k]));
+      }
+    }
+    return text;
+  }
+
+  function localizeSeverity(sev) {
+    const d = dict();
+    if (sev === 'critical') return d.critShort;
+    if (sev === 'high') return d.highShort;
+    if (sev === 'medium') return d.medShort;
+    return d.infoShort;
+  }
+
+  function localizeRiskHeading(risk) {
+    if (state.lang === 'zh' && dict().ruleNames[risk.ruleId]) {
+      return dict().ruleNames[risk.ruleId];
+    }
+    return risk.title;
+  }
+
+  // 同步刷新静态 DOM 节点的双语文案
+  function applyStaticLocale() {
+    document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+    const langBtn = document.getElementById('langToggle');
+    if (langBtn) {
+      langBtn.textContent = state.lang === 'zh' ? 'EN' : '中文';
+      langBtn.title = t('langTitle');
+    }
+    const themeBtn = document.getElementById('themeToggle');
+    if (themeBtn) themeBtn.title = t('themeTitle');
+    const refreshBtn = document.getElementById('refreshBtn');
+    if (refreshBtn) {
+      refreshBtn.textContent = t('refresh');
+      refreshBtn.title = t('refreshTitle');
+    }
+    const undoBtn = document.getElementById('undoBtn');
+    if (undoBtn) undoBtn.title = t('undoTitle');
+    const tabSemantic = document.getElementById('tabSemantic');
+    if (tabSemantic) tabSemantic.textContent = t('tabSemantic');
+    const tabFiles = document.getElementById('tabFiles');
+    if (tabFiles) tabFiles.textContent = t('tabFiles');
+    const searchInput = document.getElementById('searchInput');
+    if (searchInput) searchInput.placeholder = t('searchPlaceholder');
+    const hintKeys = document.getElementById('navHintKeys');
+    if (hintKeys) hintKeys.textContent = t('navHintKeys');
+    const hintComment = document.getElementById('navHintComment');
+    if (hintComment) hintComment.textContent = t('navHintComment');
+    const drawerTitle = document.getElementById('drawerTitle');
+    if (drawerTitle) drawerTitle.textContent = t('drawerTitle');
+    const mcpTag = document.getElementById('mcpReadyTag');
+    if (mcpTag) mcpTag.textContent = t('mcpReady');
+    const copyXml = document.getElementById('copyPromptDrawerBtn');
+    if (copyXml) copyXml.textContent = t('copyXml');
+    const modalTitle = document.getElementById('modalTitle');
+    if (modalTitle) modalTitle.textContent = t('modalTitle');
+    const modalCancel = document.getElementById('modalCancel');
+    if (modalCancel) modalCancel.textContent = t('cancel');
+    const modalConfirm = document.getElementById('modalConfirm');
+    if (modalConfirm) modalConfirm.textContent = t('modalConfirm');
+  }
+
   // 3. 主题初始化（深色默认，支持亮色切换）
   const savedTheme = window.localStorage.getItem('diffsonar-theme') || 'dark';
   document.documentElement.setAttribute('data-theme', savedTheme);
@@ -43,6 +118,7 @@ export function renderClientScript(): string {
     if (btn) btn.textContent = isLight ? '☾' : '☀';
   }
   updateThemeIcon();
+  applyStaticLocale();
 
   function showToast(message) {
     const el = document.getElementById('toast');
@@ -108,7 +184,7 @@ export function renderClientScript(): string {
     return out;
   }
 
-  // 5. 成对删增行的词级差异高亮（计算公共前后缀，突出展示精确改动片段）
+  // 5. 成对删增行的词级差异高亮
   function renderIntralinePair(oldText, newText, language) {
     let prefix = 0;
     const minLen = Math.min(oldText.length, newText.length);
@@ -122,7 +198,6 @@ export function renderClientScript(): string {
     ) {
       suffix++;
     }
-    // 改动覆盖整行时直接走语法高亮，避免整行套色块
     if (prefix === 0 && suffix === 0) {
       return {
         oldHtml: highlightCode(oldText, language),
@@ -164,7 +239,6 @@ export function renderClientScript(): string {
       }
     }
 
-    // 把相邻的 del/add 块做行配对，便于 Split 并排与词级高亮
     const paired = [];
     let i = 0;
     while (i < raw.length) {
@@ -207,25 +281,26 @@ export function renderClientScript(): string {
   }
 
   function changeKindBadge(unit) {
+    const d = dict();
     if (unit.riskIds.length > 0) {
-      return '<span class="tag t-risk">' + unit.riskIds.length + ' risk</span>';
+      return '<span class="tag t-risk">' + unit.riskIds.length + d.riskBadgeSuffix + '</span>';
     }
-    if (unit.changeKind === 'signature_changed') return '<span class="tag t-sig">sig</span>';
-    if (unit.changeKind === 'added') return '<span class="tag t-add">add</span>';
-    if (unit.changeKind === 'deleted') return '<span class="tag t-del">del</span>';
-    if (unit.changeKind === 'moved') return '<span class="tag">moved</span>';
-    if (unit.changeKind === 'noise_format') return '<span class="tag">fmt</span>';
-    if (unit.changeKind === 'noise_import') return '<span class="tag">imp</span>';
-    return '<span class="tag">mod</span>';
+    const label = d.changeBadges[unit.changeKind] || d.changeBadges.logic_modified;
+    if (unit.changeKind === 'signature_changed') return '<span class="tag t-sig">' + esc(label) + '</span>';
+    if (unit.changeKind === 'added') return '<span class="tag t-add">' + esc(label) + '</span>';
+    if (unit.changeKind === 'deleted') return '<span class="tag t-del">' + esc(label) + '</span>';
+    return '<span class="tag">' + esc(label) + '</span>';
   }
 
   // 7. 渲染顶部指挥栏
   function renderTopbar() {
     const r = state.report;
     if (!r) return;
+    const d = dict();
     const repoName = (r.repoRoot || '').split('/').pop() || 'repo';
     document.getElementById('repoName').textContent = repoName;
-    document.getElementById('modeLabel').textContent = r.target.mode + ' · ' + r.metrics.durationMs + 'ms';
+    const modeText = d.modeMap[r.target.mode] || r.target.mode;
+    document.getElementById('modeLabel').textContent = modeText + ' · ' + r.metrics.durationMs + 'ms';
 
     const m = r.metrics;
     const totalLines = Math.max(1, m.totalAddedLines + m.totalDeletedLines);
@@ -234,18 +309,18 @@ export function renderClientScript(): string {
     const noisePct = Math.round(m.noiseReductionRatio * 100);
 
     const chips = [
-      '<span class="stat-chip">Files <strong>' + m.filesChanged + '</strong></span>',
+      '<span class="stat-chip">' + esc(d.files) + ' <strong>' + m.filesChanged + '</strong></span>',
       '<span class="stat-chip"><strong style="color:var(--green-text)">+' + m.totalAddedLines + '</strong> <strong style="color:var(--critical-text)">-' + m.totalDeletedLines + '</strong><span class="mini-bar"><span class="mini-bar-add" style="width:' + addPct + '%"></span><span class="mini-bar-del" style="width:' + delPct + '%"></span></span></span>',
-      '<span class="stat-chip">Noise <strong>' + noisePct + '%</strong><span class="mini-bar"><span class="mini-bar-noise" style="width:' + noisePct + '%"></span></span></span>',
+      '<span class="stat-chip">' + esc(d.noise) + ' <strong>' + noisePct + '%</strong><span class="mini-bar"><span class="mini-bar-noise" style="width:' + noisePct + '%"></span></span></span>',
     ];
 
     const totalRisks = m.riskCounts.critical + m.riskCounts.high + m.riskCounts.medium + m.riskCounts.info;
     if (totalRisks === 0) {
-      chips.push('<span class="stat-chip sev-ok">✓ 0 Risks</span>');
+      chips.push('<span class="stat-chip sev-ok">' + esc(d.zeroRisks) + '</span>');
     } else {
-      if (m.riskCounts.critical) chips.push('<span class="stat-chip clickable sev-crit" data-jump-sev="critical">CRIT <strong>' + m.riskCounts.critical + '</strong></span>');
-      if (m.riskCounts.high) chips.push('<span class="stat-chip clickable sev-high" data-jump-sev="high">HIGH <strong>' + m.riskCounts.high + '</strong></span>');
-      if (m.riskCounts.medium) chips.push('<span class="stat-chip clickable sev-med" data-jump-sev="medium">MED <strong>' + m.riskCounts.medium + '</strong></span>');
+      if (m.riskCounts.critical) chips.push('<span class="stat-chip clickable sev-crit" data-jump-sev="critical">' + esc(d.critShort) + ' <strong>' + m.riskCounts.critical + '</strong></span>');
+      if (m.riskCounts.high) chips.push('<span class="stat-chip clickable sev-high" data-jump-sev="high">' + esc(d.highShort) + ' <strong>' + m.riskCounts.high + '</strong></span>');
+      if (m.riskCounts.medium) chips.push('<span class="stat-chip clickable sev-med" data-jump-sev="medium">' + esc(d.medShort) + ' <strong>' + m.riskCounts.medium + '</strong></span>');
     }
 
     const bar = document.getElementById('telemetryBar');
@@ -259,11 +334,11 @@ export function renderClientScript(): string {
     });
 
     const undoBtn = document.getElementById('undoBtn');
-    undoBtn.textContent = 'Undo (' + state.undoCount + ')';
+    undoBtn.textContent = d.undo + ' (' + state.undoCount + ')';
     undoBtn.disabled = state.undoCount === 0;
 
     const pendingCount = state.comments.filter((c) => c.status !== 'addressed').length;
-    document.getElementById('drawerBtn').textContent = 'Agent Prompt (' + pendingCount + ')';
+    document.getElementById('drawerBtn').textContent = d.agentPrompt + ' (' + pendingCount + ')';
   }
 
   // 8. 渲染左侧语义导航栏
@@ -289,9 +364,10 @@ export function renderClientScript(): string {
 
   function renderSidebar() {
     const r = state.report;
+    const d = dict();
     const list = document.getElementById('sidebarList');
     if (!r || r.files.length === 0) {
-      list.innerHTML = '<div class="empty-state">No working changes</div>';
+      list.innerHTML = '<div class="empty-state">' + esc(d.noSidebarChanges) + '</div>';
       return;
     }
 
@@ -300,7 +376,7 @@ export function renderClientScript(): string {
     if (state.viewMode === 'files') {
       const filteredFiles = r.files.filter((f) => !q || f.filePath.toLowerCase().includes(q));
       if (filteredFiles.length === 0) {
-        list.innerHTML = '<div class="empty-state">No matching files</div>';
+        list.innerHTML = '<div class="empty-state">' + esc(d.noMatchingFiles) + '</div>';
         return;
       }
       list.innerHTML = filteredFiles.map((f) => {
@@ -336,6 +412,7 @@ export function renderClientScript(): string {
       if (matchedUnits.length === 0) return '';
 
       const collapsed = !q && state.collapsedGroups.has(g.id);
+      const groupTitle = d.groupTitles[g.kind] || g.title;
       const rows = collapsed ? '' : matchedUnits.map(({ unit }) => {
         const active = state.selectedUnitId === unit.id ? ' active' : '';
         const dotCls = unit.riskIds.length ? 'kind-dot k-risk' : 'kind-dot';
@@ -348,12 +425,12 @@ export function renderClientScript(): string {
 
       return '<div class="nav-group">'
         + '<div class="nav-group-hdr g-' + esc(g.kind) + '" data-group="' + esc(g.id) + '">'
-        + '<span>' + (collapsed ? '▸ ' : '▾ ') + esc(g.title) + '</span>'
+        + '<span>' + (collapsed ? '▸ ' : '▾ ') + esc(groupTitle) + '</span>'
         + '<span>' + matchedUnits.length + '</span></div>'
         + rows + '</div>';
     }).join('');
 
-    list.innerHTML = groupsHtml || '<div class="empty-state">No matching symbols</div>';
+    list.innerHTML = groupsHtml || '<div class="empty-state">' + esc(d.noMatchingSymbols) + '</div>';
 
     list.querySelectorAll('[data-group]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -377,10 +454,9 @@ export function renderClientScript(): string {
     if (!r) return;
     const file = r.files.find((f) => f.filePath === filePath);
     if (!file) {
-      showToast('File not in current diff: ' + filePath);
+      showToast(t('toastNotInDiff', { file: filePath }));
       return;
     }
-    // 优先定位到包含该行号的语义单元
     let matchedUnit = null;
     for (const u of file.units) {
       const range = u.afterRange || u.beforeRange;
@@ -409,6 +485,7 @@ export function renderClientScript(): string {
     if (!r.blastRadius || !r.blastRadius.nodes || r.blastRadius.nodes.length === 0) {
       return '';
     }
+    const d = dict();
     const collapsed = state.collapsedPanels.has('blast');
     const leftNodes = r.blastRadius.nodes.filter((n) => n.nodeType === 'changed_symbol');
     const rightNodes = r.blastRadius.nodes.filter((n) => n.nodeType !== 'changed_symbol');
@@ -447,8 +524,10 @@ export function renderClientScript(): string {
         posMap.set(n.id, { x, y: y + 15 });
         const stroke = n.nodeType === 'test_caller' ? '#a855f7' : (n.updatedInDiff ? '#22c55e' : '#ef4444');
         const fill = n.nodeType === 'test_caller' ? 'var(--purple-soft)' : (n.updatedInDiff ? 'var(--green-soft)' : 'var(--critical-soft)');
-        const suffix = n.nodeType === 'test_caller' ? ' · test' : (n.updatedInDiff ? ' · updated' : ' · stale');
-        const shortPath = n.label.length > 30 ? '…' + n.label.slice(-28) : n.label;
+        const suffix = n.nodeType === 'test_caller'
+          ? (state.lang === 'zh' ? ' · 测试' : ' · test')
+          : (n.updatedInDiff ? ' · ' + d.synced : ' · ' + d.stale);
+        const shortPath = n.label.length > 28 ? '…' + n.label.slice(-26) : n.label;
         parts.push(
           '<g class="blast-node" data-bnode="' + esc(n.id) + '" data-bfile="' + esc(n.filePath) + '" data-bline="' + n.line + '">'
           + '<rect x="' + x + '" y="' + y + '" width="320" height="30" rx="7" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.3"/>'
@@ -474,11 +553,11 @@ export function renderClientScript(): string {
 
       bodyHtml = '<div class="blast-body">'
         + '<div class="blast-legend" style="margin-bottom:8px">'
-        + '<span><i class="legend-dot" style="background:var(--accent)"></i>Changed Symbol</span>'
-        + '<span><i class="legend-dot" style="background:var(--critical)"></i>Un-updated Caller</span>'
-        + '<span><i class="legend-dot" style="background:var(--green)"></i>Updated in Diff</span>'
-        + '<span><i class="legend-dot" style="background:var(--purple)"></i>Test Caller</span>'
-        + '<span style="margin-left:auto;color:var(--text-muted)">Hover to trace · Click to jump</span>'
+        + '<span><i class="legend-dot" style="background:var(--accent)"></i>' + esc(d.legendChanged) + '</span>'
+        + '<span><i class="legend-dot" style="background:var(--critical)"></i>' + esc(d.legendStale) + '</span>'
+        + '<span><i class="legend-dot" style="background:var(--green)"></i>' + esc(d.legendUpdated) + '</span>'
+        + '<span><i class="legend-dot" style="background:var(--purple)"></i>' + esc(d.legendTest) + '</span>'
+        + '<span style="margin-left:auto;color:var(--text-muted)">' + esc(d.blastHint) + '</span>'
         + '</div>'
         + '<svg id="blastSvg" class="blast-svg" viewBox="0 0 704 ' + svgH + '" height="' + svgH + '">' + parts.join('') + '</svg>'
         + '</div>';
@@ -486,16 +565,17 @@ export function renderClientScript(): string {
 
     return '<div class="card">'
       + '<div class="card-hdr">'
-      + '<div class="card-hdr-left"><span class="card-title">Blast Radius Impact Graph</span>'
-      + '<span class="tag">' + leftNodes.length + ' symbol → ' + rightNodes.length + ' caller</span>'
-      + (staleCount > 0 ? '<span class="tag t-risk">' + staleCount + ' un-updated</span>' : '<span class="tag t-ok">all synced</span>')
+      + '<div class="card-hdr-left"><span class="card-title">' + esc(d.blastTitle) + '</span>'
+      + '<span class="tag">' + leftNodes.length + ' → ' + rightNodes.length + '</span>'
+      + (staleCount > 0 ? '<span class="tag t-risk">' + staleCount + ' ' + esc(d.blastUnupdated) + '</span>' : '<span class="tag t-ok">' + esc(d.blastAllSynced) + '</span>')
       + '</div>'
-      + '<button class="btn btn-sm btn-ghost" data-toggle-panel="blast">' + (collapsed ? 'Expand' : 'Collapse') + '</button>'
+      + '<button class="btn btn-sm btn-ghost" data-toggle-panel="blast">' + esc(collapsed ? d.expand : d.collapse) + '</button>'
       + '</div>' + bodyHtml + '</div>';
   }
 
   // 10. 渲染行内评论线程与内联输入框
   function renderInlineCommentRow(filePath, line, colSpan) {
+    const d = dict();
     const lineComments = state.comments.filter((c) => c.filePath === filePath && c.line === line);
     const isComposerOpen = state.openComposer && state.openComposer.filePath === filePath && state.openComposer.line === line;
     if (lineComments.length === 0 && !isComposerOpen) {
@@ -504,12 +584,12 @@ export function renderClientScript(): string {
 
     const cards = lineComments.map((c) => {
       const badge = c.status === 'addressed'
-        ? '<span class="tag t-ok">ADDRESSED</span>'
-        : '<span class="tag t-sig">PENDING</span>';
+        ? '<span class="tag t-ok">' + esc(d.statusAddressed) + '</span>'
+        : '<span class="tag t-sig">' + esc(d.statusPending) + '</span>';
       return '<div class="inline-comment-card">'
         + '<div><div style="display:flex;gap:6px;align-items:center;margin-bottom:4px">'
         + badge + (c.ruleId ? '<span class="tag t-risk">' + esc(c.ruleId) + '</span>' : '')
-        + '<span style="color:var(--text-muted);font-size:11px">Line ' + c.line + '</span></div>'
+        + '<span style="color:var(--text-muted);font-size:11px">' + esc(t('linePrefix', { line: c.line })) + '</span></div>'
         + '<div>' + esc(c.body) + '</div>'
         + (c.resolutionNote ? '<div style="margin-top:4px;color:var(--green-text);font-size:11px">Agent: ' + esc(c.resolutionNote) + '</div>' : '')
         + '</div>'
@@ -519,21 +599,22 @@ export function renderClientScript(): string {
 
     const composer = isComposerOpen
       ? '<div class="inline-composer">'
-        + '<textarea id="inlineCommentInput" placeholder="Write review feedback for ' + esc(filePath) + ':' + line + ' (Ctrl+Enter to submit)..."></textarea>'
+        + '<textarea id="inlineCommentInput" placeholder="' + esc(t('commentPlaceholder', { file: filePath, line })) + '"></textarea>'
         + '<div style="display:flex;gap:8px;justify-content:flex-end">'
-        + '<button class="btn btn-sm" id="cancelInlineComment">Cancel</button>'
-        + '<button class="btn btn-sm btn-primary" id="submitInlineComment">Add Comment</button>'
+        + '<button class="btn btn-sm" id="cancelInlineComment">' + esc(d.cancel) + '</button>'
+        + '<button class="btn btn-sm btn-primary" id="submitInlineComment">' + esc(d.addComment) + '</button>'
         + '</div></div>'
       : '';
 
     return '<tr class="inline-thread-row"><td colspan="' + colSpan + '">' + cards + composer + '</td></tr>';
   }
 
-  // 11. 渲染单个 Hunk（支持 Unified 与 Split 并排双视图）
+  // 11. 渲染单个 Hunk（支持单栏 Unified 与并排 Split 双视图）
   function renderHunkBlock(file, hunk) {
+    const d = dict();
     const { raw, paired } = parseHunkRows(hunk);
     const revertBtn = state.report.target.mode === 'working'
-      ? '<button class="btn btn-sm btn-danger" data-revert-file="' + esc(file.filePath) + '" data-revert-hunks="' + esc(hunk.id) + '" data-revert-label="1 hunk in ' + esc(file.filePath) + '">Revert Hunk</button>'
+      ? '<button class="btn btn-sm btn-danger" data-revert-file="' + esc(file.filePath) + '" data-revert-hunks="' + esc(hunk.id) + '" data-revert-label="' + esc(file.filePath) + '">' + esc(d.revertHunk) + '</button>'
       : '';
 
     let tableHtml = '';
@@ -568,7 +649,6 @@ export function renderClientScript(): string {
 
       tableHtml = '<table class="diff-table split"><colgroup><col class="col-ln"/><col class="col-code"/><col class="col-ln"/><col class="col-code"/></colgroup><tbody>' + rows + '</tbody></table>';
     } else {
-      // Unified 视图，对紧邻的一对 del/add 也施加词级高亮
       const rows = [];
       for (let i = 0; i < raw.length; i++) {
         const cur = raw[i];
@@ -628,9 +708,10 @@ export function renderClientScript(): string {
   // 12. 渲染主工作区
   function renderMain() {
     const r = state.report;
+    const d = dict();
     const main = document.getElementById('mainPane');
     if (!r || r.files.length === 0) {
-      main.innerHTML = '<div class="card"><div class="empty-state"><h3>Working Tree Clean</h3><div>Make an edit or run your AI coding agent — DiffSonar updates live via SSE.</div></div></div>';
+      main.innerHTML = '<div class="card"><div class="empty-state"><h3>' + esc(d.noChangesTitle) + '</h3><div>' + esc(d.noChangesDesc) + '</div></div></div>';
       return;
     }
 
@@ -648,7 +729,8 @@ export function renderClientScript(): string {
         const active = state.riskFilter === sev ? ' active' : '';
         const count = sev === 'all' ? r.risks.length : r.metrics.riskCounts[sev];
         if (sev !== 'all' && !count) return '';
-        return '<button class="filter-pill' + active + '" data-risk-filter="' + sev + '">' + sev.toUpperCase() + ' (' + count + ')</button>';
+        const label = sev === 'all' ? d.all : localizeSeverity(sev);
+        return '<button class="filter-pill' + active + '" data-risk-filter="' + sev + '">' + esc(label) + ' (' + count + ')</button>';
       }).join('');
 
       let listHtml = '';
@@ -657,7 +739,7 @@ export function renderClientScript(): string {
           const callers = (risk.evidence && risk.evidence.affectedCallers) || [];
           const callerHtml = callers.length > 0
             ? '<div class="caller-chips">' + callers.slice(0, 6).map((c) =>
-                '<span class="tag ' + (c.updatedInDiff ? 't-ok' : 't-risk') + '">' + esc(c.filePath) + ':' + c.line + (c.updatedInDiff ? ' ✓' : ' stale') + '</span>'
+                '<span class="tag ' + (c.updatedInDiff ? 't-ok' : 't-risk') + '">' + esc(c.filePath) + ':' + c.line + ' ' + esc(c.updatedInDiff ? '✓ ' + d.synced : d.stale) + '</span>'
               ).join('') + '</div>'
             : '';
           const key = risk.ruleId + ':' + risk.filePath + ':' + risk.lineRange[0];
@@ -666,16 +748,16 @@ export function renderClientScript(): string {
           return '<div class="risk-item sev-' + esc(risk.severity) + '">'
             + '<div style="min-width:0">'
             + '<div class="risk-meta">'
-            + '<span class="sev-badge ' + esc(risk.severity) + '">' + esc(risk.severity) + '</span>'
+            + '<span class="sev-badge ' + esc(risk.severity) + '">' + esc(localizeSeverity(risk.severity)) + '</span>'
             + '<span class="tag">' + esc(risk.ruleId) + '</span>'
             + '<a class="risk-loc" data-jump-file="' + esc(risk.filePath) + '" data-jump-line="' + risk.lineRange[0] + '">' + esc(risk.filePath) + ':' + risk.lineRange[0] + '</a>'
-            + '<strong style="font-size:13px">' + esc(risk.title) + '</strong>'
+            + '<strong style="font-size:13px">' + esc(localizeRiskHeading(risk)) + '</strong>'
             + '</div>'
             + '<div class="risk-summary">' + esc(risk.summary) + '</div>'
             + callerHtml
             + '</div>'
             + '<button class="btn btn-sm ' + (isQueued ? '' : 'btn-primary') + '" data-queue-risk="' + esc(risk.id) + '" ' + (isQueued ? 'disabled' : '') + '>'
-            + (isQueued ? '✓ Queued' : '+ Queue AI Fix') + '</button>'
+            + esc(isQueued ? d.queued : d.queueFix) + '</button>'
             + '</div>';
         }).join('');
       }
@@ -683,8 +765,8 @@ export function renderClientScript(): string {
       blocks.push(
         '<div class="card">'
         + '<div class="card-hdr">'
-        + '<div class="card-hdr-left"><span class="card-title">AI Risk Radar</span><div class="filter-pills">' + pills + '</div></div>'
-        + '<button class="btn btn-sm btn-ghost" data-toggle-panel="risks">' + (collapsed ? 'Expand' : 'Collapse') + '</button>'
+        + '<div class="card-hdr-left"><span class="card-title">' + esc(d.riskRadar) + '</span><div class="filter-pills">' + pills + '</div></div>'
+        + '<button class="btn btn-sm btn-ghost" data-toggle-panel="risks">' + esc(collapsed ? d.expand : d.collapse) + '</button>'
         + '</div>'
         + listHtml + '</div>'
       );
@@ -712,7 +794,7 @@ export function renderClientScript(): string {
         + '<span class="card-title">' + esc(unit.name) + '</span>'
         + changeKindBadge(unit);
       revertAllIds = unit.hunkIds;
-      revertLabel = unit.name + ' in ' + unit.filePath;
+      revertLabel = unit.name + ' (' + unit.filePath + ')';
     } else {
       targetFile = r.files.find((f) => f.filePath === state.selectedFilePath) || r.files[0];
       targetHunks = targetFile.hunks;
@@ -724,17 +806,17 @@ export function renderClientScript(): string {
     }
 
     const layoutToggle = '<div class="segmented" style="width:144px">'
-      + '<button id="btnUnified" class="' + (state.diffLayout === 'unified' ? 'active' : '') + '">Unified</button>'
-      + '<button id="btnSplit" class="' + (state.diffLayout === 'split' ? 'active' : '') + '">Split</button>'
+      + '<button id="btnUnified" class="' + (state.diffLayout === 'unified' ? 'active' : '') + '">' + esc(d.unified) + '</button>'
+      + '<button id="btnSplit" class="' + (state.diffLayout === 'split' ? 'active' : '') + '">' + esc(d.split) + '</button>'
       + '</div>';
 
     const revertUnitBtn = state.report.target.mode === 'working' && revertAllIds.length > 0
-      ? '<button class="btn btn-sm btn-danger" data-revert-file="' + esc(targetFile.filePath) + '" data-revert-hunks="' + esc(revertAllIds.join(',')) + '" data-revert-label="' + esc(revertLabel) + '">Revert Selected</button>'
+      ? '<button class="btn btn-sm btn-danger" data-revert-file="' + esc(targetFile.filePath) + '" data-revert-hunks="' + esc(revertAllIds.join(',')) + '" data-revert-label="' + esc(revertLabel) + '">' + esc(d.revertSelected) + '</button>'
       : '';
 
     const hunksHtml = targetHunks.length > 0
       ? targetHunks.map((h) => renderHunkBlock(targetFile, h)).join('')
-      : '<div class="empty-state">No hunks to display for this selection.</div>';
+      : '<div class="empty-state">' + esc(d.noHunks) + '</div>';
 
     blocks.push(
       '<div class="card">'
@@ -750,7 +832,6 @@ export function renderClientScript(): string {
   }
 
   function bindMainEvents(main, r) {
-    // 面板折叠
     main.querySelectorAll('[data-toggle-panel]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const key = btn.getAttribute('data-toggle-panel');
@@ -760,7 +841,6 @@ export function renderClientScript(): string {
       });
     });
 
-    // 风险等级筛选
     main.querySelectorAll('[data-risk-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.riskFilter = btn.getAttribute('data-risk-filter');
@@ -768,14 +848,12 @@ export function renderClientScript(): string {
       });
     });
 
-    // 点击风险路径直接跳到代码行
     main.querySelectorAll('[data-jump-file]').forEach((el) => {
       el.addEventListener('click', () => {
         jumpToLocation(el.getAttribute('data-jump-file'), Number(el.getAttribute('data-jump-line') || '1'));
       });
     });
 
-    // Blast Radius SVG 悬停高亮关联边与点击跳转
     const blastSvg = document.getElementById('blastSvg');
     if (blastSvg) {
       const edges = Array.from(blastSvg.querySelectorAll('.blast-edge'));
@@ -811,13 +889,11 @@ export function renderClientScript(): string {
       });
     }
 
-    // Unified / Split 切换
     const btnUnified = document.getElementById('btnUnified');
     const btnSplit = document.getElementById('btnSplit');
     if (btnUnified) btnUnified.addEventListener('click', () => { state.diffLayout = 'unified'; renderMain(); });
     if (btnSplit) btnSplit.addEventListener('click', () => { state.diffLayout = 'split'; renderMain(); });
 
-    // 一键加入风险修复队列
     main.querySelectorAll('[data-queue-risk]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const risk = r.risks.find((x) => x.id === btn.getAttribute('data-queue-risk'));
@@ -834,11 +910,10 @@ export function renderClientScript(): string {
         });
         state.comments = data.comments;
         render();
-        showToast('Queued AI fix for ' + risk.ruleId);
+        showToast(t('toastQueued', { rule: risk.ruleId }));
       });
     });
 
-    // 打开行内评论输入框
     main.querySelectorAll('[data-open-composer]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.openComposer = {
@@ -851,7 +926,6 @@ export function renderClientScript(): string {
       });
     });
 
-    // 行内评论提交与取消
     const cancelBtn = document.getElementById('cancelInlineComment');
     const submitBtn = document.getElementById('submitInlineComment');
     const inputEl = document.getElementById('inlineCommentInput');
@@ -873,7 +947,7 @@ export function renderClientScript(): string {
       state.comments = data.comments;
       state.openComposer = null;
       render();
-      showToast('Review comment added');
+      showToast(t('toastCommentAdded'));
     };
     if (submitBtn) submitBtn.addEventListener('click', doSubmitComment);
     if (inputEl) {
@@ -883,7 +957,6 @@ export function renderClientScript(): string {
       });
     }
 
-    // 删除单条评论
     main.querySelectorAll('[data-del-comment]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const data = await api('/api/comments/' + encodeURIComponent(btn.getAttribute('data-del-comment')), { method: 'DELETE' });
@@ -892,16 +965,17 @@ export function renderClientScript(): string {
       });
     });
 
-    // 触发应用内 Revert 确认弹窗
     main.querySelectorAll('[data-revert-file]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.pendingRevert = {
           filePath: btn.getAttribute('data-revert-file'),
           hunkIds: (btn.getAttribute('data-revert-hunks') || '').split(',').filter(Boolean),
-          label: btn.getAttribute('data-revert-label') || 'selected hunks',
+          label: btn.getAttribute('data-revert-label') || '',
         };
-        document.getElementById('modalDesc').textContent =
-          'Revert ' + state.pendingRevert.hunkIds.length + ' hunk(s) for "' + state.pendingRevert.label + '"? A local snapshot will be saved so you can Undo anytime.';
+        document.getElementById('modalDesc').textContent = t('modalDesc', {
+          count: state.pendingRevert.hunkIds.length,
+          label: state.pendingRevert.label,
+        });
         document.getElementById('confirmModal').classList.add('open');
       });
     });
@@ -909,6 +983,7 @@ export function renderClientScript(): string {
 
   // 13. 渲染右侧 Agent 反馈抽屉
   async function renderDrawer() {
+    const d = dict();
     const drawer = document.getElementById('agentDrawer');
     const backdrop = document.getElementById('drawerBackdrop');
     drawer.classList.toggle('open', state.drawerOpen);
@@ -920,11 +995,11 @@ export function renderClientScript(): string {
 
     const body = document.getElementById('drawerBody');
     const listHtml = state.comments.length === 0
-      ? '<div class="empty-state" style="padding:20px">No manual comments queued yet. Click "+" on any diff line or "+ Queue AI Fix" on any risk.</div>'
+      ? '<div class="empty-state" style="padding:20px">' + esc(d.noQueuedComments) + '</div>'
       : state.comments.map((c) => {
           const statusTag = c.status === 'addressed'
-            ? '<span class="tag t-ok">ADDRESSED</span>'
-            : '<span class="tag t-sig">PENDING</span>';
+            ? '<span class="tag t-ok">' + esc(d.statusAddressed) + '</span>'
+            : '<span class="tag t-sig">' + esc(d.statusPending) + '</span>';
           return '<div class="inline-comment-card">'
             + '<div style="min-width:0"><div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;flex-wrap:wrap">'
             + statusTag + '<strong style="font-family:var(--mono);font-size:11px">' + esc(c.filePath) + ':' + c.line + '</strong>'
@@ -935,10 +1010,10 @@ export function renderClientScript(): string {
         }).join('');
 
     body.innerHTML =
-      '<div><div style="font-weight:600;margin-bottom:6px">Queued Comments (' + state.comments.length + ')</div>' + listHtml + '</div>'
-      + '<div><div style="font-weight:600;margin-bottom:6px">Structured Agent Prompt Preview</div>'
+      '<div><div style="font-weight:600;margin-bottom:6px">' + esc(d.queuedComments) + ' (' + state.comments.length + ')</div>' + listHtml + '</div>'
+      + '<div><div style="font-weight:600;margin-bottom:6px">' + esc(d.promptPreview) + '</div>'
       + '<div class="prompt-preview">' + esc(state.cachedPrompt) + '</div>'
-      + '<div style="margin-top:8px;font-size:11px;color:var(--text-muted)">Tip: Connected MCP agents (<code>diffsonar mcp</code>) automatically pull pending comments and mark them ADDRESSED live.</div></div>';
+      + '<div style="margin-top:8px;font-size:11px;color:var(--text-muted)">' + esc(d.mcpTip) + '</div></div>';
 
     body.querySelectorAll('[data-drawer-del]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -950,6 +1025,7 @@ export function renderClientScript(): string {
   }
 
   function render() {
+    applyStaticLocale();
     renderTopbar();
     renderSidebar();
     renderMain();
@@ -959,6 +1035,12 @@ export function renderClientScript(): string {
   }
 
   // 14. 全局事件绑定与快捷键
+  document.getElementById('langToggle').addEventListener('click', () => {
+    state.lang = state.lang === 'zh' ? 'en' : 'zh';
+    window.localStorage.setItem('diffsonar-lang', state.lang);
+    render();
+  });
+
   document.getElementById('themeToggle').addEventListener('click', () => {
     const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', next);
@@ -991,7 +1073,7 @@ export function renderClientScript(): string {
     state.undoCount = data.undoCount;
     state.comments = data.comments || state.comments;
     render();
-    showToast('Analysis refreshed');
+    showToast(t('toastRefreshed'));
   });
 
   document.getElementById('undoBtn').addEventListener('click', async () => {
@@ -999,7 +1081,7 @@ export function renderClientScript(): string {
     state.report = data.report;
     state.undoCount = data.undoCount;
     render();
-    showToast('Restored previous file state');
+    showToast(t('toastRestored'));
   });
 
   document.getElementById('drawerBtn').addEventListener('click', () => {
@@ -1017,10 +1099,9 @@ export function renderClientScript(): string {
   document.getElementById('copyPromptDrawerBtn').addEventListener('click', async () => {
     const data = await api('/api/export-prompt', { method: 'POST' });
     await navigator.clipboard.writeText(data.prompt);
-    showToast('Copied structured Agent prompt to clipboard');
+    showToast(t('toastCopied'));
   });
 
-  // 应用内确认弹窗事件
   document.getElementById('modalCancel').addEventListener('click', () => {
     state.pendingRevert = null;
     document.getElementById('confirmModal').classList.remove('open');
@@ -1038,13 +1119,12 @@ export function renderClientScript(): string {
       state.report = data.report;
       state.undoCount = data.undoCount;
       render();
-      showToast('Reverted cleanly — click Undo anytime');
+      showToast(t('toastReverted'));
     } catch (err) {
-      showToast('Revert failed: ' + err.message);
+      showToast(t('toastRevertFailed', { msg: err.message }));
     }
   });
 
-  // 键盘快捷键：/ 聚焦搜索，j/k 切换语义单元，Esc 关闭浮层
   window.addEventListener('keydown', (ev) => {
     const tag = (ev.target && ev.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA';
@@ -1071,7 +1151,6 @@ export function renderClientScript(): string {
     }
   });
 
-  // 15. 启动拉取与 SSE 实时监听
   async function boot() {
     const data = await api('/api/report');
     state.report = data.report;
@@ -1100,7 +1179,7 @@ export function renderClientScript(): string {
 
   boot().catch((err) => {
     document.getElementById('mainPane').innerHTML =
-      '<div class="card"><div class="empty-state"><h3>Failed to load DiffSonar</h3><div>' + esc(err.message) + '</div></div></div>';
+      '<div class="card"><div class="empty-state"><h3>' + esc(t('loadFailed')) + '</h3><div>' + esc(err.message) + '</div></div></div>';
   });
 })();
 `;

@@ -37,6 +37,7 @@ export function renderReviewAppHtml(): string {
     <div class="topbar-center telemetry" id="telemetryBar"></div>
 
     <div class="topbar-right">
+      <button class="btn" id="langToggle" title="切换语言 / Language">EN</button>
       <button class="btn btn-icon" id="themeToggle" title="Toggle Dark/Light theme">☀</button>
       <button class="btn" id="refreshBtn" title="Re-run analysis">Refresh</button>
       <button class="btn" id="undoBtn" disabled title="Restore last reverted hunk">Undo (0)</button>
@@ -58,8 +59,8 @@ export function renderReviewAppHtml(): string {
       </div>
       <div class="sidebar-scroll" id="sidebarList"></div>
       <div class="sidebar-footer">
-        <span>j / k navigate</span>
-        <span>+ inline comment</span>
+        <span id="navHintKeys">j / k navigate</span>
+        <span id="navHintComment">+ inline comment</span>
       </div>
     </aside>
 
@@ -71,8 +72,8 @@ export function renderReviewAppHtml(): string {
   <section class="drawer" id="agentDrawer" aria-label="Agent Feedback Drawer">
     <div class="card-hdr">
       <div class="card-hdr-left">
-        <span class="card-title">Agent Review Loop</span>
-        <span class="tag">MCP Ready</span>
+        <span class="card-title" id="drawerTitle">Agent Review Loop</span>
+        <span class="tag" id="mcpReadyTag">MCP Ready</span>
       </div>
       <div style="display:flex;gap:6px">
         <button class="btn btn-sm btn-primary" id="copyPromptDrawerBtn">Copy XML Prompt</button>
@@ -86,7 +87,7 @@ export function renderReviewAppHtml(): string {
   <div class="modal-backdrop" id="confirmModal" role="dialog" aria-modal="true">
     <div class="modal">
       <div class="card-hdr">
-        <span class="card-title">Confirm Safe Revert</span>
+        <span class="card-title" id="modalTitle">Confirm Safe Revert</span>
       </div>
       <div class="modal-body" id="modalDesc"></div>
       <div class="modal-footer">
