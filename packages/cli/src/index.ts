@@ -2,9 +2,10 @@ import { LanguageRegistry, REVIEW_REPORT_SCHEMA_VERSION } from '@diffsonar/core'
 import { pythonLanguagePlugin } from '@diffsonar/plugin-python';
 import { tsPlugins } from '@diffsonar/plugin-ts';
 import { type CliIO, runCheckCommand } from './commands/check.js';
+import { runMcpCommand } from './commands/mcp.js';
 import { runUiCommand } from './commands/ui.js';
 
-export const CLI_VERSION = '0.1.0-alpha.0';
+export const CLI_VERSION = '0.3.0-rc.0';
 
 export function createDefaultRegistry(): LanguageRegistry {
   const registry = new LanguageRegistry();
@@ -28,7 +29,7 @@ export function formatHelpText(): string {
     'Usage:',
     '  diffsonar check [options]   Analyze current diff and print risk report',
     '  diffsonar ui [options]      Launch local interactive review UI (127.0.0.1)',
-    '  diffsonar mcp               Start local MCP server over stdio (Phase 3)',
+    '  diffsonar mcp [options]     Start local MCP server over stdio (Agent feedback loop)',
     '',
     'Check Options:',
     '  --staged                    Analyze staged changes only',
@@ -78,6 +79,9 @@ export async function runCli(
     if (command === 'ui') {
       return await runUiCommand(rest, createDefaultRegistry(), io, cwd);
     }
+    if (command === 'mcp') {
+      return await runMcpCommand(rest, createDefaultRegistry(), CLI_VERSION, cwd);
+    }
     io.stderr(
       `Command "${command}" is scheduled for upcoming milestones. Run "diffsonar --help" for details.\n`,
     );
@@ -90,8 +94,16 @@ export async function runCli(
 }
 
 export { parseCheckArgs, runCheckCommand, shouldFailGate } from './commands/check.js';
+export { parseMcpArgs, runMcpCommand } from './commands/mcp.js';
 export { parseUiArgs, runUiCommand } from './commands/ui.js';
 export { formatTerminalReport } from './formatters/terminal.js';
+export {
+  handleMcpMessage,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+  type McpServerContext,
+  startMcpStdioServer,
+} from './mcp/server.js';
 export {
   formatAgentPrompt,
   type ReviewComment,
@@ -99,3 +111,11 @@ export {
   startUiServer,
   type UiServerOptions,
 } from './server/ui-server.js';
+export {
+  addReviewComment,
+  getSessionFilePath,
+  loadReviewComments,
+  markReviewCommentAddressed,
+  removeReviewComment,
+  saveReviewComments,
+} from './session/store.js';

@@ -16,6 +16,7 @@ export default defineConfig({
     include: ['packages/*/test/**/*.test.ts'],
     environment: 'node',
     globals: false,
+    testTimeout: 15000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],

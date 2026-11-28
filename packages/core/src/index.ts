@@ -6,6 +6,18 @@ export {
 } from './analyzer.js';
 
 export {
+  type BlastRadiusResult,
+  type ComputeBlastRadiusOptions,
+  computeBlastRadius,
+} from './blast/indexer.js';
+
+export {
+  type DiffSonarConfig,
+  isPathIgnoredByConfig,
+  loadDiffSonarConfig,
+} from './config/loader.js';
+
+export {
   type BlastRadiusEdge,
   type BlastRadiusGraph,
   type BlastRadiusNode,
@@ -69,6 +81,7 @@ export {
   type SymbolNode,
 } from './plugin/types.js';
 
+export { evaluateCrossFileContractRules } from './rules/contract-rules.js';
 export {
   DEFAULT_PHASE1_RULES,
   evaluateFileRisks,

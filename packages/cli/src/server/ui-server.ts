@@ -14,15 +14,14 @@ import {
 } from '@diffsonar/core';
 import { renderReviewAppHtml } from '@diffsonar/web';
 
-export interface ReviewComment {
-  id: string;
-  filePath: string;
-  line: number;
-  symbolName?: string;
-  ruleId?: string;
-  body: string;
-  createdAt: string;
-}
+import {
+  addReviewComment,
+  loadReviewComments,
+  type ReviewComment,
+  removeReviewComment,
+} from '../session/store.js';
+
+export type { ReviewComment } from '../session/store.js';
 
 export interface UiServerOptions {
   cwd: string;
@@ -40,7 +39,8 @@ export interface RunningUiServer {
   close(): Promise<void>;
 }
 
-const IGNORED_WATCH_SEGMENTS = /(^|[\\/])(\.git|node_modules|dist|coverage|\.diffsonar)([\\/]|$)/;
+// 忽略 .git/构建产物，但允许监听 .diffsonar/review-session.json 以便 MCP 回标后实时刷新页面
+const IGNORED_WATCH_SEGMENTS = /(^|[\\/])(\.git|node_modules|dist|coverage)([\\/]|$)/;
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
@@ -108,7 +108,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
   const token = randomBytes(32).toString('hex');
   const runtime = new TreeSitterRuntime();
   const undoStack = new RevertUndoStack();
-  const comments: ReviewComment[] = [];
+  let comments: ReviewComment[] = await loadReviewComments(repoRoot);
   const sseClients = new Set<ServerResponse>();
 
   let currentReport = await analyzeRepository({
@@ -119,6 +119,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
   });
 
   const refreshReport = async (): Promise<ReviewReport> => {
+    comments = await loadReviewComments(repoRoot);
     currentReport = await analyzeRepository({
       cwd: repoRoot,
       target: options.target,
@@ -128,6 +129,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
     const eventData = `event: report\ndata: ${JSON.stringify({
       report: currentReport,
       undoCount: undoStack.size(),
+      comments,
     })}\n\n`;
     for (const client of sseClients) {
       client.write(eventData);
@@ -226,6 +228,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
       }
 
       if (method === 'GET' && reqUrl.pathname === '/api/comments') {
+        comments = await loadReviewComments(repoRoot);
         sendJson(res, 200, { comments });
         return;
       }
@@ -239,32 +242,29 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
           sendJson(res, 400, { error: 'filePath and body are required.' });
           return;
         }
-        const item: ReviewComment = {
-          id: `cmt_${randomBytes(5).toString('hex')}`,
+        const added = await addReviewComment(repoRoot, {
           filePath,
           line,
           symbolName: typeof body.symbolName === 'string' ? body.symbolName : undefined,
           ruleId: typeof body.ruleId === 'string' ? body.ruleId : undefined,
           body: text,
-          createdAt: new Date().toISOString(),
-        };
-        comments.push(item);
-        sendJson(res, 201, { comment: item, comments });
+        });
+        comments = added.comments;
+        sendJson(res, 201, { comment: added.comment, comments });
         return;
       }
 
       if (method === 'DELETE' && reqUrl.pathname.startsWith('/api/comments/')) {
         const id = decodeURIComponent(reqUrl.pathname.slice('/api/comments/'.length));
-        const idx = comments.findIndex((c) => c.id === id);
-        if (idx >= 0) {
-          comments.splice(idx, 1);
-        }
+        comments = await removeReviewComment(repoRoot, id);
         sendJson(res, 200, { comments });
         return;
       }
 
       if (method === 'POST' && reqUrl.pathname === '/api/export-prompt') {
-        sendJson(res, 200, { prompt: formatAgentPrompt(currentReport, comments) });
+        comments = await loadReviewComments(repoRoot);
+        const pendingComments = comments.filter((c) => c.status === 'pending');
+        sendJson(res, 200, { prompt: formatAgentPrompt(currentReport, pendingComments) });
         return;
       }
 

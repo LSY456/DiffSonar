@@ -298,27 +298,91 @@ export function renderReviewAppHtml(): string {
 
     const blocks = [];
 
-    // 1. Risk Radar Card
+    // 1. Risk Radar Card（展示风险摘要与受波及下游调用方）
     if (r.risks.length > 0) {
       const rows = r.risks.map((risk) => {
+        const callers = (risk.evidence && risk.evidence.affectedCallers) || [];
+        const callerHtml = callers.length > 0
+          ? '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">'
+            + callers.slice(0, 6).map((c) => '<span class="badge risk">' + esc(c.filePath) + ':' + c.line + (c.updatedInDiff ? ' ✓' : ' (stale)') + '</span>').join('')
+            + '</div>'
+          : '';
         return '<div class="risk-row">'
           + '<div><div><span class="sev ' + esc(risk.severity) + '">' + esc(risk.severity) + '</span> '
           + '<strong>' + esc(risk.ruleId) + '</strong> '
           + '<span style="color:var(--accent)">' + esc(risk.filePath) + ':' + risk.lineRange[0] + '</span> — ' + esc(risk.title) + '</div>'
-          + '<div style="color:var(--muted);font-size:12px;margin-top:4px">' + esc(risk.summary) + '</div></div>'
+          + '<div style="color:var(--muted);font-size:12px;margin-top:4px">' + esc(risk.summary) + '</div>'
+          + callerHtml + '</div>'
           + '<button data-queue-risk="' + esc(risk.id) + '">+ Queue AI Fix</button>'
           + '</div>';
       }).join('');
       blocks.push('<div class="card"><div class="card-header"><strong>AI Risk Radar (' + r.risks.length + ')</strong></div><div class="risk-list">' + rows + '</div></div>');
     }
 
-    // 2. Queued Review Comments Card
+    // 1.5 Blast Radius 交互式影响面图谱卡片（零外部依赖原生 SVG）
+    if (r.blastRadius && r.blastRadius.nodes && r.blastRadius.nodes.length > 0) {
+      const leftNodes = r.blastRadius.nodes.filter((n) => n.nodeType === 'changed_symbol');
+      const rightNodes = r.blastRadius.nodes.filter((n) => n.nodeType !== 'changed_symbol');
+      const rowH = 38;
+      const svgH = Math.max(leftNodes.length, rightNodes.length, 1) * rowH + 24;
+      const posMap = new Map();
+      const svgParts = [];
+
+      leftNodes.forEach((n, i) => {
+        const x = 16;
+        const y = 14 + i * rowH;
+        posMap.set(n.id, { x: x + 230, y: y + 14 });
+        svgParts.push(
+          '<g><rect x="' + x + '" y="' + y + '" width="230" height="28" rx="6" fill="#17253b" stroke="#38bdf8" stroke-width="1.2"/>'
+          + '<text x="' + (x + 10) + '" y="' + (y + 18) + '" fill="#e5e7eb" font-size="11" font-family="monospace">' + esc(n.label.slice(0, 28)) + '</text></g>'
+        );
+      });
+
+      rightNodes.forEach((n, i) => {
+        const x = 350;
+        const y = 14 + i * rowH;
+        posMap.set(n.id, { x, y: y + 14 });
+        const stroke = n.nodeType === 'test_caller' ? '#a855f7' : (n.updatedInDiff ? '#22c55e' : '#ef4444');
+        const fill = n.nodeType === 'test_caller' ? 'rgba(168,85,247,0.14)' : (n.updatedInDiff ? 'rgba(34,197,94,0.14)' : 'rgba(239,68,68,0.16)');
+        const tag = n.nodeType === 'test_caller' ? ' [test]' : (n.updatedInDiff ? ' [updated]' : ' [stale]');
+        const shortLabel = (n.label.length > 32 ? '...' + n.label.slice(-29) : n.label) + tag;
+        svgParts.push(
+          '<g><rect x="' + x + '" y="' + y + '" width="310" height="28" rx="6" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.2"/>'
+          + '<text x="' + (x + 10) + '" y="' + (y + 18) + '" fill="#e5e7eb" font-size="11" font-family="monospace">' + esc(shortLabel) + '</text></g>'
+        );
+      });
+
+      r.blastRadius.edges.forEach((e) => {
+        const pTo = posMap.get(e.to);
+        const pFrom = posMap.get(e.from);
+        if (!pTo || !pFrom) return;
+        const stroke = e.edgeType === 'tests' ? '#a855f7' : '#64748b';
+        const midX = (pTo.x + pFrom.x) / 2;
+        svgParts.push(
+          '<path d="M ' + pTo.x + ' ' + pTo.y + ' C ' + midX + ' ' + pTo.y + ', ' + midX + ' ' + pFrom.y + ', ' + pFrom.x + ' ' + pFrom.y + '" fill="none" stroke="' + stroke + '" stroke-width="1.4" opacity="0.8"/>'
+        );
+      });
+
+      const staleCount = rightNodes.filter((n) => n.nodeType === 'impacted_caller' && !n.updatedInDiff).length;
+      blocks.push(
+        '<div class="card"><div class="card-header"><strong>Blast Radius Impact Graph (' + leftNodes.length + ' symbol -> ' + rightNodes.length + ' caller)</strong>'
+        + '<span class="pill' + (staleCount > 0 ? ' crit' : '') + '">Un-updated callers: <strong>' + staleCount + '</strong></span></div>'
+        + '<div style="padding:10px 14px;overflow-x:auto"><svg width="680" height="' + svgH + '" viewBox="0 0 680 ' + svgH + '">' + svgParts.join('') + '</svg></div></div>'
+      );
+    }
+
+    // 2. Queued Review Comments Card（同步展示 MCP 回标后的 ADDRESSED 状态）
     if (state.comments.length > 0) {
       const cRows = state.comments.map((c) => {
+        const addressedBadge = c.status === 'addressed'
+          ? '<span class="badge" style="border-color:#22c55e;color:#4ade80">ADDRESSED</span> '
+          : '';
         return '<div class="comment-item">'
-          + '<div><strong>' + esc(c.filePath) + ':' + c.line + '</strong> '
+          + '<div>' + addressedBadge + '<strong>' + esc(c.filePath) + ':' + c.line + '</strong> '
           + (c.ruleId ? '<span class="badge risk">' + esc(c.ruleId) + '</span> ' : '')
-          + '<div style="margin-top:3px">' + esc(c.body) + '</div></div>'
+          + '<div style="margin-top:3px">' + esc(c.body) + '</div>'
+          + (c.resolutionNote ? '<div style="margin-top:3px;color:#4ade80;font-size:11px">Agent note: ' + esc(c.resolutionNote) + '</div>' : '')
+          + '</div>'
           + '<button class="danger" data-del-comment="' + esc(c.id) + '">Remove</button>'
           + '</div>';
       }).join('');
@@ -478,6 +542,9 @@ export function renderReviewAppHtml(): string {
       const payload = JSON.parse(ev.data);
       state.report = payload.report;
       state.undoCount = payload.undoCount;
+      if (Array.isArray(payload.comments)) {
+        state.comments = payload.comments;
+      }
       render();
     });
   }

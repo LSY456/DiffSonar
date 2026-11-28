@@ -48,6 +48,13 @@ function formatRiskItem(risk: RiskFinding, p: Palette): string[] {
       out.push(`             ${p.dim(`> ${firstLine.slice(0, 100)}`)}`);
     }
   }
+  if (risk.evidence.affectedCallers && risk.evidence.affectedCallers.length > 0) {
+    const callersPreview = risk.evidence.affectedCallers
+      .slice(0, 5)
+      .map((c) => `${c.filePath}:${c.line}`)
+      .join(', ');
+    out.push(`             ${p.yellow(`Callers: ${callersPreview}`)}`);
+  }
   return out;
 }
 
@@ -95,6 +102,24 @@ export function formatTerminalReport(
     lines.push(p.bold(`AI Risk Radar (${totalRisks})`));
     for (const risk of report.risks) {
       lines.push(...formatRiskItem(risk, p));
+    }
+  }
+
+  // 局部影响面摘要（Blast Radius）
+  if (report.blastRadius.nodes.length > 0) {
+    const changedNodes = report.blastRadius.nodes.filter((n) => n.nodeType === 'changed_symbol');
+    const staleCallers = report.blastRadius.nodes.filter(
+      (n) => n.nodeType === 'impacted_caller' && !n.updatedInDiff,
+    );
+    const testCallers = report.blastRadius.nodes.filter((n) => n.nodeType === 'test_caller');
+    lines.push('');
+    lines.push(
+      `${p.bold('Blast Radius Impact')} ${p.dim(`(${changedNodes.length} changed symbol(s) -> ${report.blastRadius.edges.length} reference(s), ${staleCallers.length} un-updated caller(s), ${testCallers.length} test(s))`)}`,
+    );
+    for (const caller of staleCallers.slice(0, 6)) {
+      lines.push(
+        `  ${p.yellow('!')} Un-updated caller: ${p.cyan(`${caller.filePath}:${caller.line}`)}`,
+      );
     }
   }
 

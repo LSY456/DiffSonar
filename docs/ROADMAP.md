@@ -57,14 +57,14 @@
 
 **目标**：补齐与竞品拉开代差的两大护城河能力——**Blast Radius 反查** 与 **MCP 自动化审查闭环**。
 
-- [ ] **局部 Blast Radius 引擎**：
-  - 集成 `git grep` 极速预筛 + Tree-sitter 二次精确 AST 引用校验
+- [x] **局部 Blast Radius 引擎**：
+  - 集成单次批量 `git grep` 极速预筛 + Tree-sitter 二次精确 AST 引用校验（自动排除注释/字符串同名误报）
   - 完成 `DS-API-001`（签名破坏 + 未更新下游调用方列表）与 `DS-API-003`（核心逻辑修改缺测试关联）
-- [ ] **交互式影响面视图（`@xyflow/react`）**：点击任意变更函数，展示 1~2 跳上游 Callers / 下游依赖 / 关联测试节点，红黄绿直观标明风险与同步状态
-- [ ] **内置 MCP Server（`diffsonar mcp`）**：
-  - 实现 `get_diff_summary`、`get_risk_findings`、`get_pending_review_comments`、`mark_review_item_addressed`
-  - 实测接入 Claude Code / Cursor / Antigravity，跑通“Web UI 留批注 → Agent 自动拉取修复 → 网页 WebSocket 自动变绿”完整闭环
-- [ ] **配置系统**：支持 `.diffsonarrc.json` 自定义规则等级、忽略目录与敏感路径清单
+- [x] **交互式影响面视图**：在 Web 审查台内置零外部依赖的原生 SVG 有向影响面图谱，直观标明变更符号、未更新调用方（红）、已同步调用方（绿）与关联测试（紫）
+- [x] **内置 MCP Server（`diffsonar mcp`）**：
+  - 实现标准 JSON-RPC 2.0 stdio 协议的 4 个核心工具：`get_diff_summary`、`get_risk_findings`、`get_pending_review_comments`、`mark_review_item_addressed`
+  - 通过共享 `.diffsonar/review-session.json` + SSE 跑通“Web UI 留批注 → Agent 拉取修复并回标 → 网页实时更新”闭环
+- [x] **配置系统**：支持 `.diffsonarrc.json` 自定义规则等级/开关、忽略路径与自定义敏感边界路径清单
 
 **Phase 3 验收标准（DoD）**：在含 1000+ 文件的开源项目上实测 Blast Radius 检索 `< 300ms`；完整录制 MCP 闭环端到端演示。
 
