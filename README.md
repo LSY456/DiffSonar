@@ -13,6 +13,13 @@
 
 </div>
 
+<p align="center">
+  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar Local Web Workbench — Semantic Order, AI Risk Radar & Split Diff" width="100%" />
+</p>
+<p align="center">
+  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — Structured XML Prompt & MCP Sync" width="100%" />
+</p>
+
 ---
 
 ## Why DiffSonar?

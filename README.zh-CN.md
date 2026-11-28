@@ -13,6 +13,13 @@
 
 </div>
 
+<p align="center">
+  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar 本地审查台 — 语义阅读导游、AI 风险雷达与 Split 并排对比" width="100%" />
+</p>
+<p align="center">
+  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — 结构化 XML Prompt 与 MCP 双向同步" width="100%" />
+</p>
+
 ---
 
 ## 为什么需要 DiffSonar？
