@@ -150,6 +150,39 @@ describe('diffsonar ui hardened localhost server', () => {
         };
         expect(mergedMcp.mcpServers.existingTool).toBeDefined();
         expect(mergedMcp.mcpServers.diffsonar).toBeDefined();
+
+        // 8. Unified Write-to-Agent pipeline (.vscode/mcp.json + .diffsonar/agent-prompt.md + live MCP probe)
+        const writeAgentRes = await fetch(`${server.baseUrl}/api/write-to-agent`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ target: 'vscode-project' }),
+        });
+        expect(writeAgentRes.status).toBe(200);
+        const writeAgentData = (await writeAgentRes.json()) as {
+          writtenConfigPath: string;
+          promptFilePath: string;
+          probe: { ok: boolean; toolCount: number };
+          agentSync: { lastWrittenAt?: string };
+        };
+        expect(writeAgentData.writtenConfigPath).toBe('.vscode/mcp.json');
+        expect(writeAgentData.promptFilePath).toBe('.diffsonar/agent-prompt.md');
+        expect(writeAgentData.probe.ok).toBe(true);
+        expect(writeAgentData.probe.toolCount).toBe(4);
+        expect(writeAgentData.agentSync.lastWrittenAt).toBeDefined();
+
+        const vscodeMcp = JSON.parse(
+          await readFile(join(repoDir, '.vscode', 'mcp.json'), 'utf8'),
+        ) as { servers: Record<string, unknown> };
+        expect(vscodeMcp.servers.diffsonar).toBeDefined();
+
+        const promptFileText = await readFile(
+          join(repoDir, '.diffsonar', 'agent-prompt.md'),
+          'utf8',
+        );
+        expect(promptFileText).toContain('<code-review-comments tool="diffsonar">');
       } finally {
         await server.close();
       }

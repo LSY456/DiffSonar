@@ -1,7 +1,15 @@
+import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertInsideRepo } from '@diffsonar/core';
+
+export interface McpHandshakeProbeResult {
+  ok: boolean;
+  toolCount: number;
+  durationMs: number;
+  error?: string;
+}
 
 export type McpInstallTarget = 'project-mcp' | 'cursor-project' | 'vscode-project';
 
@@ -175,4 +183,100 @@ export async function installProjectMcpConfig(
 
   const setup = await buildMcpSetupInfo(repoRoot);
   return { writtenPath: meta.relPath, setup };
+}
+
+/**
+ * 真实拉起一次 diffsonar mcp 子进程并发送 initialize + tools/list 握手自检，
+ * 向用户证明当前本机配置命令可被任意 IDE 正常启动并返回全部工具。
+ */
+export async function probeMcpServerHandshake(repoRoot: string): Promise<McpHandshakeProbeResult> {
+  const startedAt = performance.now();
+  const binPath = resolveDiffSonarBinPath();
+
+  return new Promise<McpHandshakeProbeResult>((resolveProbe) => {
+    const child = spawn(process.execPath, [binPath, 'mcp', '--cwd', repoRoot], {
+      cwd: repoRoot,
+      windowsHide: true,
+    });
+
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let settled = false;
+
+    const finish = (result: McpHandshakeProbeResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      resolveProbe(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({
+        ok: false,
+        toolCount: 0,
+        durationMs: Math.round(performance.now() - startedAt),
+        error: `MCP 握手超时（5s）：${stderrBuf.trim() || '无 stderr 输出'}`,
+      });
+    }, 5000);
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderrBuf += chunk.toString('utf8');
+    });
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutBuf += chunk.toString('utf8');
+      const lines = stdoutBuf.split('\n');
+      stdoutBuf = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) {
+          continue;
+        }
+        try {
+          const msg = JSON.parse(trimmed) as {
+            id?: number;
+            result?: { tools?: unknown[] };
+          };
+          if (msg.id === 2 && Array.isArray(msg.result?.tools)) {
+            finish({
+              ok: true,
+              toolCount: msg.result.tools.length,
+              durationMs: Math.round(performance.now() - startedAt),
+            });
+            return;
+          }
+        } catch {
+          // diffsonar-ignore: 忽略非 JSON 片段继续等待下一行
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      finish({
+        ok: false,
+        toolCount: 0,
+        durationMs: Math.round(performance.now() - startedAt),
+        error: err.message,
+      });
+    });
+
+    const initMsg = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { clientInfo: { name: 'diffsonar-self-probe', version: '0.4.0' } },
+    });
+    const listMsg = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+    });
+
+    child.stdin.write(`${initMsg}\n${listMsg}\n`);
+    child.stdin.end();
+  });
 }

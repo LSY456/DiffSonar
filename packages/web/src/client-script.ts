@@ -37,9 +37,12 @@ export function renderClientScript(): string {
     cachedPrompt: '',
     pendingRevert: null,        // { filePath, hunkIds, label }
     flashLine: null,
-    mcpModalOpen: false,
-    mcpTab: 'cursor',           // 'cursor' | 'claude' | 'vscode'
+    mcpTab: 'vscode',           // 'vscode' | 'cursor' | 'claude'
     mcpSetup: null,
+    mcpShowRawConfig: false,
+    agentSync: {},
+    lastProbe: null,
+    writingToAgent: false,
   };
 
   function dict() {
@@ -88,12 +91,6 @@ export function renderClientScript(): string {
     }
     const undoBtn = document.getElementById('undoBtn');
     if (undoBtn) undoBtn.title = t('undoTitle');
-    const mcpBtn = document.getElementById('mcpSetupBtn');
-    if (mcpBtn) mcpBtn.textContent = t('connectMcp');
-    const mcpModalTitle = document.getElementById('mcpModalTitle');
-    if (mcpModalTitle) mcpModalTitle.textContent = t('mcpModalTitle');
-    const mcpClose = document.getElementById('mcpModalClose');
-    if (mcpClose) mcpClose.textContent = t('mcpClose');
     const tabSemantic = document.getElementById('tabSemantic');
     if (tabSemantic) tabSemantic.textContent = t('tabSemantic');
     const tabFiles = document.getElementById('tabFiles');
@@ -990,7 +987,16 @@ export function renderClientScript(): string {
     });
   }
 
-  // 13. 渲染右侧 Agent 反馈抽屉
+  function formatClock(isoStr) {
+    if (!isoStr) return '';
+    try {
+      return new Date(isoStr).toLocaleTimeString([], { hour12: false });
+    } catch {
+      return isoStr;
+    }
+  }
+
+  // 13. 渲染右侧「AI 修复清单」抽屉（集成「写入到 Agent」、三步真实回执验证、批注队列与 XML 预览）
   async function renderDrawer() {
     const d = dict();
     const drawer = document.getElementById('agentDrawer');
@@ -999,12 +1005,96 @@ export function renderClientScript(): string {
     backdrop.classList.toggle('open', state.drawerOpen);
     if (!state.drawerOpen) return;
 
-    const promptData = await api('/api/export-prompt', { method: 'POST' });
+    const [promptData, mcpData] = await Promise.all([
+      api('/api/export-prompt', { method: 'POST' }),
+      state.mcpSetup ? Promise.resolve({ setup: state.mcpSetup }) : api('/api/mcp-config'),
+    ]);
     state.cachedPrompt = promptData.prompt || '';
+    state.mcpSetup = mcpData.setup;
 
-    const body = document.getElementById('drawerBody');
+    const setup = state.mcpSetup;
+    const tab = state.mcpTab;
+    let targetId = 'vscode-project';
+    let snippet = setup.vscodeJson;
+    let copyLabel = d.mcpCopyBtn;
+    let waitingHint = d.verifyPullWaitingVscode;
+
+    if (tab === 'cursor') {
+      targetId = 'cursor-project';
+      snippet = setup.genericJson;
+      copyLabel = d.mcpCopyBtn;
+      waitingHint = d.verifyPullWaitingCursor;
+    } else if (tab === 'claude') {
+      targetId = 'project-mcp';
+      snippet = setup.claudeCodeCmd;
+      copyLabel = d.mcpCopyCmdBtn;
+      waitingHint = d.verifyPullWaitingClaude;
+    }
+
+    const isInstalled = Boolean(setup.installedTargets && setup.installedTargets[targetId]);
+    const sync = state.agentSync || {};
+
+    // 构造三步真实验证状态条，明确告诉用户：文件是否落盘、MCP 自检是否通过、AI 工具是否真正拉取
+    const statusRows = [];
+    if (sync.lastWrittenAt) {
+      statusRows.push(
+        '<div style="color:var(--green-text)">✅ '
+        + esc(t('verifyDiskOk', { config: sync.mcpConfigPath || targetId, prompt: sync.promptFilePath || '.diffsonar/agent-prompt.md' }))
+        + ' (' + esc(formatClock(sync.lastWrittenAt)) + ')</div>'
+      );
+    }
+    if (state.lastProbe) {
+      if (state.lastProbe.ok) {
+        statusRows.push(
+          '<div style="color:var(--green-text)">✅ '
+          + esc(t('verifyProbeOk', { count: state.lastProbe.toolCount, ms: state.lastProbe.durationMs }))
+          + '</div>'
+        );
+      } else {
+        statusRows.push(
+          '<div style="color:var(--critical-text)">✕ '
+          + esc(t('verifyProbeFail', { err: state.lastProbe.error || 'unknown' }))
+          + '</div>'
+        );
+      }
+    }
+    if (sync.lastMcpPulledAt) {
+      statusRows.push(
+        '<div style="color:var(--green-text);font-weight:600">🟢 '
+        + esc(t('verifyPullDone', {
+            client: sync.lastMcpClientName || 'MCP Agent',
+            time: formatClock(sync.lastMcpPulledAt),
+            count: sync.lastMcpPulledCount ?? 0,
+          }))
+        + '</div>'
+      );
+    } else {
+      statusRows.push('<div style="color:var(--text-secondary)">⏳ ' + esc(waitingHint) + '</div>');
+    }
+
+    const mcpSectionHtml =
+      '<div class="card" style="padding:12px;display:flex;flex-direction:column;gap:10px">'
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'
+      + '<strong style="font-size:12px">' + esc(d.mcpSectionTitle) + '</strong>'
+      + (isInstalled ? '<span class="tag t-ok">' + esc(d.mcpInstalledBadge) + '</span>' : '')
+      + '</div>'
+      + '<div class="segmented" style="grid-template-columns:1fr 1fr 1fr">'
+      + '<button class="' + (tab === 'vscode' ? 'active' : '') + '" data-mcp-tab="vscode">' + esc(d.mcpTabVscode) + '</button>'
+      + '<button class="' + (tab === 'cursor' ? 'active' : '') + '" data-mcp-tab="cursor">' + esc(d.mcpTabCursor) + '</button>'
+      + '<button class="' + (tab === 'claude' ? 'active' : '') + '" data-mcp-tab="claude">' + esc(d.mcpTabClaude) + '</button>'
+      + '</div>'
+      + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+      + '<button class="btn btn-primary" id="writeToAgentBtn" ' + (state.writingToAgent ? 'disabled' : '') + '>' + esc(state.writingToAgent ? d.writingToAgent : d.writeToAgent) + '</button>'
+      + '<button class="btn" id="drawerCopyMcpBtn">' + esc(copyLabel) + '</button>'
+      + '<button class="btn btn-ghost" id="toggleMcpRawBtn">' + esc(state.mcpShowRawConfig ? d.mcpHideConfig : d.mcpShowConfig) + '</button>'
+      + '</div>'
+      + (state.mcpShowRawConfig ? '<div class="prompt-preview" style="max-height:160px;color:var(--text-primary)">' + esc(snippet) + '</div>' : '')
+      + '<div style="padding:9px 10px;border-radius:8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);font-size:11.5px;line-height:1.6;display:flex;flex-direction:column;gap:4px">'
+      + statusRows.join('')
+      + '</div></div>';
+
     const listHtml = state.comments.length === 0
-      ? '<div class="empty-state" style="padding:20px">' + esc(d.noQueuedComments) + '</div>'
+      ? '<div class="empty-state" style="padding:18px">' + esc(d.noQueuedComments) + '</div>'
       : state.comments.map((c) => {
           const statusTag = c.status === 'addressed'
             ? '<span class="tag t-ok">' + esc(d.statusAddressed) + '</span>'
@@ -1018,11 +1108,49 @@ export function renderClientScript(): string {
             + '</div><button class="btn btn-sm btn-ghost" data-drawer-del="' + esc(c.id) + '">✕</button></div>';
         }).join('');
 
+    const body = document.getElementById('drawerBody');
     body.innerHTML =
-      '<div><div style="font-weight:600;margin-bottom:6px">' + esc(d.queuedComments) + ' (' + state.comments.length + ')</div>' + listHtml + '</div>'
+      mcpSectionHtml
+      + '<div><div style="font-weight:600;margin-bottom:6px">' + esc(d.queuedComments) + ' (' + state.comments.length + ')</div>' + listHtml + '</div>'
       + '<div><div style="font-weight:600;margin-bottom:6px">' + esc(d.promptPreview) + '</div>'
-      + '<div class="prompt-preview">' + esc(state.cachedPrompt) + '</div>'
-      + '<div style="margin-top:8px;font-size:11px;color:var(--text-muted)">' + esc(d.mcpTip) + '</div></div>';
+      + '<div class="prompt-preview">' + esc(state.cachedPrompt) + '</div></div>';
+
+    body.querySelectorAll('[data-mcp-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.mcpTab = btn.getAttribute('data-mcp-tab');
+        void renderDrawer();
+      });
+    });
+
+    document.getElementById('toggleMcpRawBtn').addEventListener('click', () => {
+      state.mcpShowRawConfig = !state.mcpShowRawConfig;
+      void renderDrawer();
+    });
+
+    document.getElementById('drawerCopyMcpBtn').addEventListener('click', async () => {
+      await navigator.clipboard.writeText(snippet);
+      showToast(t('toastMcpCopied'));
+    });
+
+    document.getElementById('writeToAgentBtn').addEventListener('click', async () => {
+      state.writingToAgent = true;
+      void renderDrawer();
+      try {
+        const res = await api('/api/write-to-agent', {
+          method: 'POST',
+          body: JSON.stringify({ target: targetId }),
+        });
+        state.mcpSetup = res.setup;
+        state.agentSync = res.agentSync || state.agentSync;
+        state.lastProbe = res.probe || null;
+        showToast(t('toastWrittenToAgent', { config: res.writtenConfigPath, prompt: res.promptFilePath }));
+      } catch (err) {
+        showToast(t('toastWriteFailed', { msg: err.message }));
+      } finally {
+        state.writingToAgent = false;
+        void renderDrawer();
+      }
+    });
 
     body.querySelectorAll('[data-drawer-del]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1033,86 +1161,6 @@ export function renderClientScript(): string {
     });
   }
 
-  // 13.5 渲染快捷接入 MCP 弹窗（自动带入当前机器绝对路径，支持一键复制与项目级无损写入）
-  async function renderMcpModal() {
-    const modal = document.getElementById('mcpModal');
-    modal.classList.toggle('open', state.mcpModalOpen);
-    if (!state.mcpModalOpen) return;
-
-    if (!state.mcpSetup) {
-      const data = await api('/api/mcp-config');
-      state.mcpSetup = data.setup;
-    }
-
-    const d = dict();
-    const setup = state.mcpSetup;
-    const tab = state.mcpTab;
-
-    let snippet = setup.genericJson;
-    let copyLabel = d.mcpCopyBtn;
-    let installTarget = 'cursor-project';
-    let installLabel = d.mcpWriteCursor;
-    let isInstalled = setup.installedTargets['cursor-project'];
-
-    if (tab === 'claude') {
-      snippet = setup.claudeCodeCmd;
-      copyLabel = d.mcpCopyCmdBtn;
-      installTarget = 'project-mcp';
-      installLabel = d.mcpWriteProject;
-      isInstalled = setup.installedTargets['project-mcp'];
-    } else if (tab === 'vscode') {
-      snippet = setup.vscodeJson;
-      copyLabel = d.mcpCopyBtn;
-      installTarget = 'vscode-project';
-      installLabel = d.mcpWriteVscode;
-      isInstalled = setup.installedTargets['vscode-project'];
-    }
-
-    const body = document.getElementById('mcpModalBody');
-    body.innerHTML =
-      '<div class="segmented" style="grid-template-columns:1fr 1fr 1fr">'
-      + '<button class="' + (tab === 'cursor' ? 'active' : '') + '" data-mcp-tab="cursor">' + esc(d.mcpTabCursor) + '</button>'
-      + '<button class="' + (tab === 'claude' ? 'active' : '') + '" data-mcp-tab="claude">' + esc(d.mcpTabClaude) + '</button>'
-      + '<button class="' + (tab === 'vscode' ? 'active' : '') + '" data-mcp-tab="vscode">' + esc(d.mcpTabVscode) + '</button>'
-      + '</div>'
-      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">'
-      + '<span style="font-size:11px;font-family:var(--mono);color:var(--text-muted)">cwd: ' + esc(setup.repoRoot) + '</span>'
-      + (isInstalled ? '<span class="tag t-ok">' + esc(d.mcpInstalledBadge) + '</span>' : '')
-      + '</div>'
-      + '<div class="prompt-preview" style="max-height:220px;color:var(--text-primary)">' + esc(snippet) + '</div>'
-      + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
-      + '<button class="btn btn-primary" id="mcpCopySnippetBtn">' + esc(copyLabel) + '</button>'
-      + '<button class="btn" id="mcpInstallTargetBtn">' + esc(installLabel) + '</button>'
-      + '</div>'
-      + '<div style="font-size:12px;color:var(--text-secondary);line-height:1.6">' + esc(d.mcpGuideStep) + '</div>';
-
-    body.querySelectorAll('[data-mcp-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.mcpTab = btn.getAttribute('data-mcp-tab');
-        void renderMcpModal();
-      });
-    });
-
-    document.getElementById('mcpCopySnippetBtn').addEventListener('click', async () => {
-      await navigator.clipboard.writeText(snippet);
-      showToast(t('toastMcpCopied'));
-    });
-
-    document.getElementById('mcpInstallTargetBtn').addEventListener('click', async () => {
-      try {
-        const res = await api('/api/mcp-install', {
-          method: 'POST',
-          body: JSON.stringify({ target: installTarget }),
-        });
-        state.mcpSetup = res.setup;
-        await renderMcpModal();
-        showToast(t('toastMcpInstalled', { path: res.writtenPath }));
-      } catch (err) {
-        showToast(t('toastMcpInstallFailed', { msg: err.message }));
-      }
-    });
-  }
-
   function render() {
     applyStaticLocale();
     renderTopbar();
@@ -1120,9 +1168,6 @@ export function renderClientScript(): string {
     renderMain();
     if (state.drawerOpen) {
       void renderDrawer();
-    }
-    if (state.mcpModalOpen) {
-      void renderMcpModal();
     }
   }
 
@@ -1176,19 +1221,6 @@ export function renderClientScript(): string {
     showToast(t('toastRestored'));
   });
 
-  document.getElementById('mcpSetupBtn').addEventListener('click', () => {
-    state.mcpModalOpen = true;
-    void renderMcpModal();
-  });
-  document.getElementById('mcpModalClose').addEventListener('click', () => {
-    state.mcpModalOpen = false;
-    void renderMcpModal();
-  });
-  document.getElementById('mcpModalCloseTop').addEventListener('click', () => {
-    state.mcpModalOpen = false;
-    void renderMcpModal();
-  });
-
   document.getElementById('drawerBtn').addEventListener('click', () => {
     state.drawerOpen = !state.drawerOpen;
     void renderDrawer();
@@ -1234,7 +1266,6 @@ export function renderClientScript(): string {
     const tag = (ev.target && ev.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA';
     if (ev.key === 'Escape') {
-      if (state.mcpModalOpen) { state.mcpModalOpen = false; void renderMcpModal(); }
       if (state.drawerOpen) { state.drawerOpen = false; void renderDrawer(); }
       if (state.pendingRevert) { state.pendingRevert = null; document.getElementById('confirmModal').classList.remove('open'); }
       if (state.openComposer) { state.openComposer = null; renderMain(); }
@@ -1262,6 +1293,7 @@ export function renderClientScript(): string {
     state.report = data.report;
     state.undoCount = data.undoCount;
     state.comments = data.comments || [];
+    state.agentSync = data.agentSync || {};
     const firstNonNoise = state.report.readingGroups.find((g) => !g.defaultCollapsed);
     if (firstNonNoise && firstNonNoise.unitIds[0]) {
       state.selectedUnitId = firstNonNoise.unitIds[0];
@@ -1278,6 +1310,9 @@ export function renderClientScript(): string {
       state.undoCount = payload.undoCount;
       if (Array.isArray(payload.comments)) {
         state.comments = payload.comments;
+      }
+      if (payload.agentSync) {
+        state.agentSync = payload.agentSync;
       }
       render();
     });

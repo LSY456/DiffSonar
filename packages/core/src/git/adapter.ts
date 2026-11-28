@@ -83,10 +83,13 @@ async function listUntrackedFiles(repoRoot: string): Promise<string[]> {
     if (!stdout) {
       return [];
     }
-    return stdout
-      .split('\0')
-      .map((p) => normalizeGitPath(p.trim()))
-      .filter((p) => p.length > 0);
+    return (
+      stdout
+        .split('\0')
+        .map((p) => normalizeGitPath(p.trim()))
+        // 始终排除 DiffSonar 自身生成的本地会话与提示词目录，避免污染用户仓库 Diff
+        .filter((p) => p.length > 0 && !p.startsWith('.diffsonar/'))
+    );
   } catch {
     return [];
   }

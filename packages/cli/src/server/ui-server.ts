@@ -13,15 +13,24 @@ import {
   TreeSitterRuntime,
 } from '@diffsonar/core';
 import { renderReviewAppHtml } from '@diffsonar/web';
-import { buildMcpSetupInfo, installProjectMcpConfig, type McpInstallTarget } from '../mcp/setup.js';
 import {
+  buildMcpSetupInfo,
+  installProjectMcpConfig,
+  type McpInstallTarget,
+  probeMcpServerHandshake,
+} from '../mcp/setup.js';
+import {
+  type AgentSyncStatus,
   addReviewComment,
   loadReviewComments,
+  loadReviewSession,
   type ReviewComment,
   removeReviewComment,
+  updateAgentSyncStatus,
+  writeAgentPromptFile,
 } from '../session/store.js';
 
-export type { ReviewComment } from '../session/store.js';
+export type { AgentSyncStatus, ReviewComment } from '../session/store.js';
 
 export interface UiServerOptions {
   cwd: string;
@@ -108,7 +117,9 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
   const token = randomBytes(32).toString('hex');
   const runtime = new TreeSitterRuntime();
   const undoStack = new RevertUndoStack();
-  let comments: ReviewComment[] = await loadReviewComments(repoRoot);
+  const initialSession = await loadReviewSession(repoRoot);
+  let comments: ReviewComment[] = initialSession.comments;
+  let agentSync: AgentSyncStatus = initialSession.agentSync;
   const sseClients = new Set<ServerResponse>();
 
   let currentReport = await analyzeRepository({
@@ -119,7 +130,9 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
   });
 
   const refreshReport = async (): Promise<ReviewReport> => {
-    comments = await loadReviewComments(repoRoot);
+    const latestSession = await loadReviewSession(repoRoot);
+    comments = latestSession.comments;
+    agentSync = latestSession.agentSync;
     currentReport = await analyzeRepository({
       cwd: repoRoot,
       target: options.target,
@@ -130,6 +143,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
       report: currentReport,
       undoCount: undoStack.size(),
       comments,
+      agentSync,
     })}\n\n`;
     for (const client of sseClients) {
       client.write(eventData);
@@ -180,17 +194,21 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
       }
 
       if (method === 'GET' && reqUrl.pathname === '/api/report') {
+        const latestSession = await loadReviewSession(repoRoot);
+        comments = latestSession.comments;
+        agentSync = latestSession.agentSync;
         sendJson(res, 200, {
           report: currentReport,
           undoCount: undoStack.size(),
           comments,
+          agentSync,
         });
         return;
       }
 
       if (method === 'POST' && reqUrl.pathname === '/api/refresh') {
         const report = await refreshReport();
-        sendJson(res, 200, { report, undoCount: undoStack.size(), comments });
+        sendJson(res, 200, { report, undoCount: undoStack.size(), comments, agentSync });
         return;
       }
 
@@ -289,6 +307,48 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         }
         const installed = await installProjectMcpConfig(repoRoot, target as McpInstallTarget);
         sendJson(res, 200, installed);
+        return;
+      }
+
+      if (method === 'POST' && reqUrl.pathname === '/api/write-to-agent') {
+        const body = await readJsonBody(req);
+        const target = body.target;
+        if (
+          target !== 'project-mcp' &&
+          target !== 'cursor-project' &&
+          target !== 'vscode-project'
+        ) {
+          sendJson(res, 400, {
+            error: 'Invalid target (expected: project-mcp | cursor-project | vscode-project).',
+          });
+          return;
+        }
+
+        // 1. 无损写入所选 IDE 的项目级 MCP 配置文件
+        const installed = await installProjectMcpConfig(repoRoot, target as McpInstallTarget);
+        // 2. 将当前最新的待修复提示词同步落盘到 .diffsonar/agent-prompt.md
+        const latestSession = await loadReviewSession(repoRoot);
+        comments = latestSession.comments;
+        const pendingComments = comments.filter((c) => c.status === 'pending');
+        const prompt = formatAgentPrompt(currentReport, pendingComments);
+        const promptFilePath = await writeAgentPromptFile(repoRoot, prompt);
+        // 3. 真实拉起一次 diffsonar mcp 握手自检，确保 IDE 可正常连接
+        const probe = await probeMcpServerHandshake(repoRoot);
+        // 4. 更新共享回执状态并推送
+        agentSync = await updateAgentSyncStatus(repoRoot, {
+          lastWrittenAt: new Date().toISOString(),
+          promptFilePath,
+          mcpConfigPath: installed.writtenPath,
+        });
+
+        sendJson(res, 200, {
+          writtenConfigPath: installed.writtenPath,
+          promptFilePath,
+          probe,
+          setup: installed.setup,
+          agentSync,
+          prompt,
+        });
         return;
       }
 

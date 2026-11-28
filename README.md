@@ -97,9 +97,12 @@ node packages/cli/dist/bin.js ui --cwd /path/to/your-repo
 
 DiffSonar ships with a built-in, zero-dependency **stdio JSON-RPC 2.0 MCP Server** so your coding agent can read your review queue and mark items `ADDRESSED` automatically.
 
-#### Option A: One-Click Setup from the Web UI (Recommended)
+#### Option A: One-Click "Write to Agent" inside the Agent Prompt Drawer (Recommended)
 
-Open `diffsonar ui`, click **`Connect MCP`** in the top-right bar, choose your client (**Cursor / Antigravity**, **Claude Code CLI**, or **VS Code**), and either **copy the pre-filled config** or click **Write `.cursor/mcp.json` / `.mcp.json` / `.vscode/mcp.json`** (safely merges without overwriting your existing MCP servers).
+Open `diffsonar ui`, click **`Agent Prompt`** in the top-right bar, select your client (**VS Code**, **Cursor / Antigravity**, or **Claude Code**), and click **`Write to Agent`**:
+- Safely merges `diffsonar` into `.vscode/mcp.json`, `.cursor/mcp.json`, or `.mcp.json` (preserving your existing MCP servers);
+- Writes the structured review prompt to `.diffsonar/agent-prompt.md` and runs a real `diffsonar mcp` handshake self-test;
+- Tracks live MCP pull receipts so the drawer turns green the instant your AI tool reads the review queue.
 
 #### Option B: Manual Setup by Client
 

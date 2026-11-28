@@ -75,11 +75,12 @@ node packages/cli/dist/bin.js ui --cwd <目标仓库路径>
 
 DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI 编程工具读取配置后自动拉起通信，无需手动常驻终端服务。
 
-#### 方式 A：在 Web UI 中一键快捷接入（推荐）
+#### 方式 A：在「AI 修复清单」抽屉中点击「写入到 Agent」（推荐）
 
-启动 `diffsonar ui` 后，点击右上角 **`接入 MCP`** 按钮，系统会自动填好你本机真实的绝对路径：
-- 支持在 **Cursor / Antigravity / 通用**、**Claude Code CLI**、**VS Code** 三个标签间一键切换；
-- 支持 **一键复制配置 / 命令**，或直接点击 **一键写入 `.cursor/mcp.json` / `.mcp.json` / `.vscode/mcp.json`**（无损合并，保留你原有的其他 MCP Server）。
+启动 `diffsonar ui` 后，点击右上角 **`AI 修复清单`** 按钮，在抽屉顶部选择目标工具（**VS Code** / **Cursor / Antigravity** / **Claude Code**），点击 **`写入到 Agent`**：
+- 自动无损合并写入 `.vscode/mcp.json` / `.cursor/mcp.json` / `.mcp.json`（保留你原有其他 MCP 配置）；
+- 同步将最新审查提示词落盘到 `.diffsonar/agent-prompt.md`，并真实拉起一次 `diffsonar mcp` 握手自检；
+- 抽屉内实时展示三步回执：一旦外部 AI 工具通过 MCP 拉取待修复队列，状态条会通过 SSE 实时翻绿确认“已收到”。
 
 #### 方式 B：按客户端手动配置
 

@@ -41,7 +41,6 @@ export function renderReviewAppHtml(): string {
       <button class="btn btn-icon" id="themeToggle" title="Toggle Dark/Light theme">☀</button>
       <button class="btn" id="refreshBtn" title="Re-run analysis">Refresh</button>
       <button class="btn" id="undoBtn" disabled title="Restore last reverted hunk">Undo (0)</button>
-      <button class="btn" id="mcpSetupBtn">Connect MCP</button>
       <button class="btn btn-primary" id="drawerBtn">Agent Prompt (0)</button>
     </div>
   </header>
@@ -83,20 +82,6 @@ export function renderReviewAppHtml(): string {
     </div>
     <div class="drawer-body" id="drawerBody"></div>
   </section>
-
-  <!-- 快捷接入 MCP 弹窗 -->
-  <div class="modal-backdrop" id="mcpModal" role="dialog" aria-modal="true">
-    <div class="modal" style="width:580px;max-width:96vw">
-      <div class="card-hdr">
-        <span class="card-title" id="mcpModalTitle">Quick MCP Setup</span>
-        <button class="btn btn-sm btn-ghost" id="mcpModalCloseTop">✕</button>
-      </div>
-      <div class="modal-body" id="mcpModalBody" style="display:flex;flex-direction:column;gap:12px"></div>
-      <div class="modal-footer">
-        <button class="btn" id="mcpModalClose">Close</button>
-      </div>
-    </div>
-  </div>
 
   <!-- 应用内 Revert 确认弹窗 -->
   <div class="modal-backdrop" id="confirmModal" role="dialog" aria-modal="true">

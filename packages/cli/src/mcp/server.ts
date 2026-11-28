@@ -7,7 +7,11 @@ import {
   resolveRepoRoot,
   TreeSitterRuntime,
 } from '@diffsonar/core';
-import { loadReviewComments, markReviewCommentAddressed } from '../session/store.js';
+import {
+  loadReviewComments,
+  markReviewCommentAddressed,
+  updateAgentSyncStatus,
+} from '../session/store.js';
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 
@@ -152,6 +156,24 @@ export async function handleMcpMessage(
   const id = request.id;
 
   if (request.method === 'initialize') {
+    const clientInfo = request.params?.clientInfo as { name?: string } | undefined;
+    const clientName =
+      typeof clientInfo?.name === 'string' && clientInfo.name.trim()
+        ? clientInfo.name.trim()
+        : 'MCP Agent';
+    // 跳过内部自检探针，仅记录真实外部 AI 客户端连接回执
+    if (clientName !== 'diffsonar-self-probe') {
+      try {
+        const repoRoot = await resolveRepoRoot(ctx.cwd);
+        await updateAgentSyncStatus(repoRoot, {
+          lastMcpConnectedAt: new Date().toISOString(),
+          lastMcpClientName: clientName,
+        });
+      } catch {
+        // diffsonar-ignore: 回执写入失败不影响 MCP 正常握手响应
+      }
+    }
+
     return {
       jsonrpc: '2.0',
       id,
@@ -264,16 +286,23 @@ export async function handleMcpMessage(
       const repoRoot = await resolveRepoRoot(ctx.cwd);
       const allComments = await loadReviewComments(repoRoot);
       const includeAddressed = args.includeAddressed === true;
+      const pendingCount = allComments.filter((c) => c.status === 'pending').length;
       const selected = includeAddressed
         ? allComments
         : allComments.filter((c) => c.status === 'pending');
+
+      // 记录真实拉取回执，Web UI 收到 SSE 后即刻展示“AI 工具已确认收到提示词”
+      await updateAgentSyncStatus(repoRoot, {
+        lastMcpPulledAt: new Date().toISOString(),
+        lastMcpPulledCount: pendingCount,
+      });
 
       return {
         jsonrpc: '2.0',
         id,
         result: makeToolResult({
           repoRoot: repoRoot.replace(/\\/g, '/'),
-          pendingCount: allComments.filter((c) => c.status === 'pending').length,
+          pendingCount,
           comments: selected,
         }),
       };

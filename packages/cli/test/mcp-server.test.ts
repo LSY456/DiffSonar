@@ -9,6 +9,7 @@ import {
   createDefaultRegistry,
   handleMcpMessage,
 } from '../src/index.js';
+import { loadReviewSession } from '../src/session/store.js';
 
 function parseToolText(response: { result?: unknown } | null): Record<string, unknown> {
   const result = response?.result as { content?: Array<{ text?: string }> } | undefined;
@@ -160,6 +161,12 @@ describe('diffsonar mcp 双向审查闭环（JSON-RPC 2.0）', () => {
       }>;
       expect(historyComments[0]?.status).toBe('addressed');
       expect(historyComments[0]?.resolutionNote).toContain('显式错误结果');
+
+      // 6. 验证 MCP 握手与拉取回执已持久化记录，供 Web UI 实时展示确认状态
+      const session = await loadReviewSession(repoDir);
+      expect(session.agentSync.lastMcpConnectedAt).toBeDefined();
+      expect(session.agentSync.lastMcpPulledAt).toBeDefined();
+      expect(session.agentSync.lastMcpPulledCount).toBe(0);
     } finally {
       runtime.dispose();
       await rm(repoDir, { recursive: true, force: true });
