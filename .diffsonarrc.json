@@ -1,0 +1,7 @@
+{
+  "ignorePaths": ["coverage/", "dist/"],
+  "blastRadius": {
+    "enabled": true,
+    "maxCandidateFiles": 80
+  }
+}

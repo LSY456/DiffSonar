@@ -1,9 +1,23 @@
 {
   "name": "diffsonar",
-  "version": "0.1.0-alpha.0",
-  "description": "Local-first deterministic semantic code review, AI risk radar, and MCP feedback loop.",
+  "version": "0.4.0",
+  "description": "Local-first deterministic semantic code review, AI risk radar, blast-radius graph, and MCP feedback loop.",
   "type": "module",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "code-review",
+    "ai-coding",
+    "semantic-diff",
+    "tree-sitter",
+    "blast-radius",
+    "mcp",
+    "claude-code",
+    "cursor",
+    "git-diff"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/LSY456/DiffSonar.git",

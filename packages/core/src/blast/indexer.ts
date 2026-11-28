@@ -317,7 +317,7 @@ export async function computeBlastRadius(
         const doc = await options.runtime.parse(plugin, content);
         parsedDocs.set(filePath, doc);
       } catch {
-        // 文件可能在分析间隙被删除或不可读，安全跳过
+        // diffsonar-ignore: 候选文件在分析间隙可能被删除或不可读，跳过不影响其余文件
       }
     }
 

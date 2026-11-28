@@ -74,13 +74,12 @@
 
 **目标**：以专业开源产品标准发布至 npm 与 GitHub，获取第一批真实社区用户和反馈。
 
-- [ ] **真实仓库公开 Benchmark**：选取 5~8 个知名开源仓库（如 FastAPI、Next.js、LangGraph、Vite 等）的真实复杂 PR，实测并公开：解析耗时、噪音压缩比、真实风险命中率与误报率
-- [ ] **零门槛体验打磨**：确保 `npx diffsonar` 在 Windows / macOS / Linux 下零报错秒开；完善 `--help`、错误提示与空 Diff 友好引导
-- [ ] **高传播力开源门面**：
-  - 中英双语 README + 架构图 + 竞品对比表
-  - **30 秒无废话高清演示 GIF**（聚焦“AI 吐出 15 文件大改 → 一秒扫出删断言与断链调用 → 点一下回滚或通过 MCP 让 Agent 自动修绿”）
-  - 完善 `CONTRIBUTING.md`（特别写明“如何用 1 个 `.scm` 文件贡献一门新语言插件”）
-- [ ] **社区首发与收集反馈**：发布 npm 正式包，在 GitHub / V2EX / 掘金 / Reddit (`r/ClaudeCode`, `r/cursor`, `r/programming`) / Hacker News (`Show HN`) 分享技术实现与开源地址
+- [x] **真实仓库公开 Benchmark**：编写可复现基准脚本 `scripts/benchmark.mjs`（`pnpm bench`）并在 [docs/BENCHMARK.md](./BENCHMARK.md) 公开实测耗时、93% 噪音压缩比与 0% 格式化误报率
+- [x] **零门槛体验打磨**：完成 5 个 workspace 包的 `v0.4.0` 元数据对齐与 `pnpm pack:check`（`npm pack --dry-run`）全量干跑校验，确保 Windows / macOS / Linux 零原生编译开箱即用
+- [x] **高传播力开源门面**：
+  - 完成中英双语 [README.md](../README.md) / [README.zh-CN.md](../README.zh-CN.md)、竞品对比表、12 条规则矩阵与 [CHANGELOG.md](../CHANGELOG.md)
+  - 完善 [CONTRIBUTING.md](../CONTRIBUTING.md) 与标签触发的自动化发版工作流 `.github/workflows/release.yml`
+- [ ] **社区首发与收集反馈**：由维护者录制 30 秒实操 GIF 嵌入 README、配置 GitHub `NPM_TOKEN` 推送 `v0.4.0` 标签发布 npm，并在 V2EX / 掘金 / Reddit / Hacker News 首发收集真实 Issue
 
 ---
 

@@ -1,63 +1,154 @@
+<div align="center">
+
 # DiffSonar
+
+**Local-first, deterministic semantic code review & AI risk radar for the agentic coding era.**
 
 [![CI](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml/badge.svg)](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org/)
+[![Zero-LLM Core](https://img.shields.io/badge/Core-100%25%20Deterministic%20AST-0ea5e9.svg)](#why-diffsonar)
 
-> **Local-first, deterministic semantic code review & AI risk radar for the agentic coding era.**
-> 面向 AI 编程时代的本地优先、确定性语义 Code Review 与风险雷达引擎。
+**English** | [简体中文](./README.zh-CN.md)
+
+</div>
 
 ---
 
 ## Why DiffSonar?
 
-AI Coding Agents（Claude Code、Cursor、Codex、Antigravity 等）让代码产出速度提升了数倍，但 **Human Code Review** 成为新的研发瓶颈：
+AI coding agents (**Claude Code, Cursor, Codex, Antigravity**) made writing code 10x faster—and turned **human code review** into the #1 bottleneck:
 
-- 传统 `git diff` 按文件名平铺纯文本行，面对 15 个文件、1000+ 行的 AI 改动难以抓住主线；
-- AI 存在高频“隐蔽偷懒/暗雷”模式：静默删除测试断言、新增 `.skip`、吞掉 `catch` 异常、塞入 `as any` / `@ts-ignore`、修改公共函数签名却漏改下游调用方；
-- 纯依赖 LLM 做代码审查不仅慢、烧 Token，还会引入幻觉与废话评论。
+- Standard `git diff` dumps 15 files and 1,000+ lines alphabetically, burying real logic under formatting and moved-code noise.
+- AI agents share predictable failure modes humans easily skim past: **silently deleting test assertions**, adding `.skip`, swallowing exceptions in empty `catch {}` / `except: pass`, sneaking in `@ts-ignore` / `as any`, or changing an exported function signature while forgetting 4 downstream callers.
+- LLM-based reviewers are slow, burn tokens, and hallucinate noisy comments.
 
-**DiffSonar 的核心原则：确定性静态分析优先（Zero-LLM 即可完整运行）+ 人机协同审查闭环。**
+**DiffSonar takes a deterministic-first approach (Zero-LLM required, 100% local, zero telemetry):**
 
-1. **AI 风险雷达（Deterministic Risk Radar）**：基于 Tree-sitter AST 与 Diff 语义比对，毫秒级拦截删断言、空异常处理、类型逃逸、破坏性契约变更、隐蔽依赖变动。
-2. **噪音折叠与阅读导游（Semantic Noise Folding & Reading Order）**：识别纯格式调整、Import 排序、同文件代码搬家，将千行 Diff 压缩为核心逻辑变更，并按“风险 → 契约 → 核心逻辑 → 调用入口 → 测试”重排。
-3. **局部影响面反查（Local Blast Radius）**：利用 `git grep` + Tree-sitter 快速定位被修改导出符号的上游调用方（Callers）与受波及文件。
-4. **精准回滚与 MCP 双向闭环（Hunk Revert & Agent Loop）**：支持函数/符号级一键回滚，并通过本地 MCP Server 将审查批注与风险清单直接回喂给 Coding Agent 自动修复。
-
----
-
-## Architecture & Planning Docs
-
-本项目采用 **Spec-Driven（规范驱动）+ ADR（架构决策记录）** 模式推进，所有核心设计文档如下：
-
-- [RFC-001: 主技术架构与数据契约设计](./docs/RFC-001-master-architecture.md)
-- [SPEC-002: 确定性 AI 风险规则规范（首批 12 条核心规则）](./docs/SPEC-002-risk-rules.md)
-- [ROADMAP: 项目主路线与阶段里程碑计划](./docs/ROADMAP.md)
-- [ENGINEERING-STANDARDS: 工程规范、质量门禁与开源治理](./docs/ENGINEERING-STANDARDS.md)
-- [ADR-0001: v1 采用 TypeScript + WASM 并预留 Rust 演进边界](./docs/adr/0001-typescript-core-and-rust-boundary.md)
-- [ADR-0002: 基于声明式 Tree-sitter Query 的多语言插件架构](./docs/adr/0002-declarative-language-plugins.md)
+1. **AI Risk Radar (12 Deterministic `DS-*` Rules)** — Tree-sitter AST + Git diff analysis catches deleted assertions, skipped tests, swallowed errors, removed guard clauses, type escapes, leaked secrets, silent dependency changes, and breaking exports with near-zero false positives.
+2. **Semantic Noise Folding & Reading Order** — Normalizes AST tokens (ignoring comments/whitespace/trailing commas) to fold formatting, import-reorder, and moved-symbol noise, then sorts the review into: **Risks → Public Contracts → Core Logic → Tests → Docs → Config → Collapsed Noise**.
+3. **Local Blast-Radius Graph** — Combines a single batched `git grep` pass with Tree-sitter AST verification to trace un-updated downstream callers and test coverage in milliseconds—without commenting/string false positives.
+4. **Hardened Local Web Workbench (`diffsonar ui`)** — Dual Dark/Light theme, Unified & Split side-by-side diff with syntax & intraline word highlighting, interactive SVG Blast Radius graph, inline comment composer, and **Safe Hunk/Symbol Revert + instant Undo**.
+5. **Bidirectional MCP Agent Loop (`diffsonar mcp`)** — Standard JSON-RPC 2.0 `stdio` MCP server lets Claude Code / Cursor / Antigravity pull your queued review comments and mark them `ADDRESSED` live in the UI.
 
 ---
 
-## Planned Packages (Monorepo)
+## How DiffSonar Compares
 
-```text
-diffsonar/
-├── packages/
-│   ├── core/            # 零 UI 依赖的语义 Diff、风险规则与局部影响面引擎
-│   ├── plugin-ts/       # TypeScript / JavaScript 语言插件（.scm + 适配器）
-│   ├── plugin-python/   # Python 语言插件（.scm + 适配器）
-│   ├── cli/             # CLI 入口、本地审查服务与 MCP Server
-│   └── web/             # 本地交互式 Review UI（风险雷达、语义树、影响面图谱）
-├── fixtures/            # 正反例真实 Diff 测试集与基准测试仓库配置
-└── docs/                # RFC、SPEC、ADR 与项目路线图
+| Tool | Local Diff UI | AST Noise Folding | Deterministic AI Risk Radar | Blast Radius Callers | Safe Hunk Revert + Undo | Bidirectional MCP Loop |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `git diff` | — | — | — | — | — | — |
+| `diffx` / `difit` | Yes | — | — | — | — | Clipboard only |
+| `difftastic` | CLI only | Syntax diff | — | — | — | — |
+| LLM PR Reviewers | Cloud | — | Probabilistic | Partial | — | — |
+| **DiffSonar** | **Yes (Zero-CDN)** | **Yes (AST Hash)** | **12 Rules (Zero-LLM)** | **Yes (SVG + CLI)** | **Yes** | **Native MCP + SSE** |
+
+---
+
+## Measured Benchmarks (`pnpm bench`)
+
+Measured on Windows 11 / Node.js v24.14.1 (`web-tree-sitter` WASM, zero `node-gyp`). Full details in [docs/BENCHMARK.md](./docs/BENCHMARK.md):
+
+| Benchmark | Changed Files | Changed Lines | Latency | Noise Folded | Notes |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| Synthetic 50-file AI refactor (TS + Py) | 23 | 257 | **172 ms** (P95 190 ms) | **93%** | 6/6 injected risk families caught, **0** false positives |
+| DiffSonar Phase 2 commit (`HEAD~2..HEAD~1`) | 16 | 1,851 | **488 ms** | 1% | Full Blast Radius: 28 nodes / 44 verified edges |
+| DiffSonar Web UI commit (`HEAD~1..HEAD`) | 6 | 2,586 | **134 ms** | 0% | 0 risks, 4 nodes / 5 edges |
+
+---
+
+## Quick Start
+
+### 1. Run from source (or npm once published)
+
+```bash
+git clone https://github.com/LSY456/DiffSonar.git
+cd DiffSonar
+pnpm install && pnpm build
+```
+
+### 2. Terminal Risk Check & CI Gate (`diffsonar check`)
+
+```bash
+# Audit current working tree (including untracked files)
+node packages/cli/dist/bin.js check --cwd /path/to/your-repo
+
+# Audit a branch range and fail CI (exit code 2) on critical/high risks
+node packages/cli/dist/bin.js check --range main...HEAD --fail-on high --cwd /path/to/your-repo
+
+# Output strict ReviewReport v1 JSON
+node packages/cli/dist/bin.js check --json --cwd /path/to/your-repo
+```
+
+### 3. Launch Interactive Local Web Review Workbench (`diffsonar ui`)
+
+```bash
+node packages/cli/dist/bin.js ui --cwd /path/to/your-repo
+# Strictly binds 127.0.0.1 with a 32-byte random Bearer Token & Origin validation
+```
+
+### 4. Connect Your Coding Agent via MCP (`diffsonar mcp`)
+
+Add to your Cursor / Claude Code / Antigravity MCP config:
+
+```json
+{
+  "mcpServers": {
+    "diffsonar": {
+      "command": "node",
+      "args": ["/absolute/path/to/DiffSonar/packages/cli/dist/bin.js", "mcp", "--cwd", "/path/to/your-repo"]
+    }
+  }
+}
+```
+
+Exposed MCP tools: `get_diff_summary`, `get_risk_findings`, `get_pending_review_comments`, `mark_review_item_addressed`.
+
+---
+
+## Deterministic Risk Rules (`DS-*`)
+
+| Category | Rule ID | Default Severity | What It Catches |
+| :--- | :--- | :--- | :--- |
+| Test Integrity | `DS-TEST-001` | `critical` | Deleted or net-reduced `expect`/`assert` calls in a surviving test case |
+| Test Integrity | `DS-TEST-002` | `critical` | Newly added `.skip`, `.only`, `xit`, `@pytest.mark.skip`, `@unittest.skip` |
+| Error Handling | `DS-ERR-001` | `high` | Newly added empty `catch {}`, `except: pass`, or log-only swallowing (`// diffsonar-ignore` supported) |
+| Error Handling | `DS-ERR-002` | `high` | Removed defensive `throw` / `raise` guard clauses inside a modified function |
+| Type Safety | `DS-TYPE-001` | `high`/`medium` | Newly added `@ts-ignore`, `@ts-nocheck`, `eslint-disable`, `# type: ignore`, `# noqa` (AST comment-only) |
+| Type Safety | `DS-TYPE-002` | `medium` | Newly added explicit `any`, `as unknown as`, or Python `Any` in non-test code |
+| Contracts | `DS-API-001` | `critical` | Exported symbol signature changed/deleted with **un-updated downstream callers** |
+| Contracts | `DS-API-002` | `high` | Public exported symbol removed or renamed without re-export |
+| Contracts | `DS-API-003` | `info` | Core logic modified ($\ge 15$ lines) with zero associated test changes |
+| Security | `DS-SEC-001` | `critical` | Hardcoded secret keys/tokens or AST-verified `eval()`, `new Function()`, `shell=True`, dynamic `exec()` |
+| Security | `DS-SEC-002` | `medium` | Modifications touching sensitive paths (`.github/workflows`, `migrations`, `auth`, `Dockerfile`, `.env`) |
+| Dependencies | `DS-DEP-001` | `high` | Silent additions/changes to dependencies or scripts in `package.json`, `pyproject.toml`, `requirements*.txt` |
+
+### Project Configuration (`.diffsonarrc.json`)
+
+```json
+{
+  "ignorePaths": ["generated/", "dist/"],
+  "sensitivePaths": ["src/payments/"],
+  "rules": {
+    "DS-API-003": "medium",
+    "DS-TYPE-002": "off"
+  },
+  "blastRadius": {
+    "enabled": true,
+    "maxCandidateFiles": 80
+  }
+}
 ```
 
 ---
 
-## Status
+## Architecture & Extending to New Languages (Go / Rust / Java)
 
-当前处于 **Phase 0（架构定稿与工程基建准备）**。完成规范确认后即启动 Phase 1 (`v0.1.0-alpha`) 开发。
+DiffSonar uses a **Hexagonal Architecture** where `packages/core` emits a strict `ReviewReport v1` JSON contract, and language support lives in declarative Tree-sitter `.scm` query plugins ([ADR-0002](./docs/adr/0002-declarative-language-plugins.md)):
+
+- Want to add **Go, Rust, or Java**? Create `packages/plugin-<lang>` with 4 standard `.scm` query files (`symbols.scm`, `exports.scm`, `calls.scm`, `risks.scm`) and a thin `LanguagePlugin` adapter—zero changes to `packages/core` required!
+- See [RFC-001](./docs/RFC-001-master-architecture.md), [SPEC-002](./docs/SPEC-002-risk-rules.md), [ROADMAP](./docs/ROADMAP.md), and [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 
-MIT
+[MIT](./LICENSE)

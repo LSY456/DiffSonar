@@ -316,7 +316,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         }, 250);
       });
     } catch {
-      // Recursive fs.watch may not be available on some Linux kernels; manual refresh still works
+      // diffsonar-ignore: 部分 Linux 内核不支持递归 fs.watch，用户仍可通过刷新按钮更新
     }
   }
 
