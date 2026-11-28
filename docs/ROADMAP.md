@@ -22,13 +22,13 @@
 
 **目标**：跑通无 UI 的核心引擎与命令行体检报告，做到**自己今天就能在日常开发和 CI 中用起来**。
 
-- [ ] **Git Adapter**：解析 `working`（含未跟踪新文件）、`staged`、`range` Diff，提取 Before/After 快照与行级 Hunk
-- [ ] **语言插件接口 + 两大内置插件**：
+- [x] **Git Adapter**：解析 `working`（含未跟踪新文件）、`staged`、`range` Diff，提取 Before/After 快照与行级 Hunk
+- [x] **语言插件接口 + 两大内置插件**：
   - `plugin-ts`（`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`）：`.scm` 符号查询 + 导出/签名/断言/异常提取
   - `plugin-python`（`.py`）：`.scm` 符号查询 + 类/函数/装饰器/断言/异常提取
-- [ ] **Semantic Differ & 噪音识别器**：符号级变更分类（新增/修改/删除/签名变更/纯搬家/纯格式噪音/Import 噪音）
-- [ ] **确定性风险引擎**：完整实现 `SPEC-002` 中除需跨文件反查外的 **10 条单文件/配置风险规则** + 全量正反例 Fixture 单测
-- [ ] **CLI 输出（`diffsonar check`）**：
+- [x] **Semantic Differ & 噪音识别器**：符号级变更分类（新增/修改/删除/签名变更/纯搬家/纯格式噪音/Import 噪音）
+- [x] **确定性风险引擎**：完整实现 `SPEC-002` 中除需跨文件反查外的 **10 条单文件/配置风险规则** + 全量正反例 Fixture 单测
+- [x] **CLI 输出（`diffsonar check`）**：
   - 终端高可读彩色报告（风险分级汇总 + 噪音折叠比例 + 源码证据片段）
   - `--json` 输出严格符合 `ReviewReport v1` 契约
   - `--fail-on critical|high` 退出码支持（天然可作 Pre-commit / CI Gate）

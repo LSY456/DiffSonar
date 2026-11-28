@@ -1,4 +1,11 @@
 export {
+  type AnalyzeRawDiffsOptions,
+  type AnalyzeRepositoryOptions,
+  analyzeRawDiffs,
+  analyzeRepository,
+} from './analyzer.js';
+
+export {
   type BlastRadiusEdge,
   type BlastRadiusGraph,
   type BlastRadiusNode,
@@ -25,6 +32,23 @@ export {
 } from './contracts/review-report.js';
 
 export {
+  collectRawDiffs,
+  type GitCommandResult,
+  resolveRepoRoot,
+  runGit,
+} from './git/adapter.js';
+
+export {
+  buildHunkId,
+  createFullFileAddedHunk,
+  type DiffLineStats,
+  extractHunkLineStats,
+  inferFileStatus,
+  normalizeGitPath,
+  parseUnifiedDiff,
+} from './git/diff-parser.js';
+
+export {
   type ParsedDocument,
   TreeSitterRuntime,
 } from './parser/tree-sitter.js';
@@ -36,3 +60,29 @@ export {
   type QueryKind,
   type SymbolNode,
 } from './plugin/types.js';
+
+export {
+  DEFAULT_PHASE1_RULES,
+  evaluateFileRisks,
+  sortRiskFindings,
+} from './rules/engine.js';
+
+export {
+  type CreateFindingInput,
+  createFinding,
+  type RiskRule,
+  type RiskRuleContext,
+} from './rules/types.js';
+
+export {
+  buildSemanticFileDiff,
+  type SemanticFileAnalysis,
+} from './semantic/differ.js';
+
+export { buildReadingOrder } from './semantic/reading-order.js';
+
+export {
+  computeNormalizedNodeHash,
+  type ExtractedFileSymbols,
+  extractFileSymbols,
+} from './semantic/symbol-extractor.js';

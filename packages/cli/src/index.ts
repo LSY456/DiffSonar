@@ -1,6 +1,7 @@
 import { LanguageRegistry, REVIEW_REPORT_SCHEMA_VERSION } from '@diffsonar/core';
 import { pythonLanguagePlugin } from '@diffsonar/plugin-python';
 import { tsPlugins } from '@diffsonar/plugin-ts';
+import { type CliIO, runCheckCommand } from './commands/check.js';
 
 export const CLI_VERSION = '0.1.0-alpha.0';
 
@@ -24,9 +25,18 @@ export function formatHelpText(): string {
     'Local-first deterministic semantic code review & AI risk radar.',
     '',
     'Usage:',
-    '  diffsonar check [options]   Analyze current diff and print risk report (Phase 1)',
+    '  diffsonar check [options]   Analyze current diff and print risk report',
     '  diffsonar ui [options]      Launch local interactive review UI (Phase 2)',
     '  diffsonar mcp               Start local MCP server over stdio (Phase 3)',
+    '',
+    'Check Options:',
+    '  --staged                    Analyze staged changes only',
+    '  --range <base...head>       Analyze a git ref range (e.g. main...HEAD)',
+    '  --base <ref>                Compare against a base ref',
+    '  --cwd <path>                Target git repository directory',
+    '  --json                      Output strict ReviewReport v1 JSON',
+    '  --fail-on <level>           Exit with code 2 if risks >= critical|high|medium|info',
+    '  --no-color                  Disable ANSI colors',
     '',
     'Global Options:',
     '  -h, --help                  Show this help message',
@@ -36,18 +46,44 @@ export function formatHelpText(): string {
   ].join('\n');
 }
 
-export function runCli(argv: readonly string[]): number {
-  const [command] = argv;
+const DEFAULT_IO: CliIO = {
+  stdout: (text) => {
+    process.stdout.write(text);
+  },
+  stderr: (text) => {
+    process.stderr.write(text);
+  },
+};
+
+export async function runCli(
+  argv: readonly string[],
+  io: CliIO = DEFAULT_IO,
+  cwd = process.cwd(),
+): Promise<number> {
+  const [command, ...rest] = argv;
   if (!command || command === '-h' || command === '--help') {
-    process.stdout.write(`${formatHelpText()}\n`);
+    io.stdout(`${formatHelpText()}\n`);
     return 0;
   }
   if (command === '-v' || command === '--version') {
-    process.stdout.write(`${CLI_VERSION}\n`);
+    io.stdout(`${CLI_VERSION}\n`);
     return 0;
   }
-  process.stderr.write(
-    `Command "${command}" is scheduled for upcoming milestones. Run "diffsonar --help" for details.\n`,
-  );
-  return 1;
+
+  try {
+    if (command === 'check') {
+      return await runCheckCommand(rest, createDefaultRegistry(), io, cwd);
+    }
+    io.stderr(
+      `Command "${command}" is scheduled for upcoming milestones. Run "diffsonar --help" for details.\n`,
+    );
+    return 1;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr(`DiffSonar error: ${message}\n`);
+    return 1;
+  }
 }
+
+export { parseCheckArgs, runCheckCommand, shouldFailGate } from './commands/check.js';
+export { formatTerminalReport } from './formatters/terminal.js';
