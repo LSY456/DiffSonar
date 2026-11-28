@@ -13,7 +13,7 @@ import {
   TreeSitterRuntime,
 } from '@diffsonar/core';
 import { renderReviewAppHtml } from '@diffsonar/web';
-
+import { buildMcpSetupInfo, installProjectMcpConfig, type McpInstallTarget } from '../mcp/setup.js';
 import {
   addReviewComment,
   loadReviewComments,
@@ -265,6 +265,30 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         comments = await loadReviewComments(repoRoot);
         const pendingComments = comments.filter((c) => c.status === 'pending');
         sendJson(res, 200, { prompt: formatAgentPrompt(currentReport, pendingComments) });
+        return;
+      }
+
+      if (method === 'GET' && reqUrl.pathname === '/api/mcp-config') {
+        const setup = await buildMcpSetupInfo(repoRoot);
+        sendJson(res, 200, { setup });
+        return;
+      }
+
+      if (method === 'POST' && reqUrl.pathname === '/api/mcp-install') {
+        const body = await readJsonBody(req);
+        const target = body.target;
+        if (
+          target !== 'project-mcp' &&
+          target !== 'cursor-project' &&
+          target !== 'vscode-project'
+        ) {
+          sendJson(res, 400, {
+            error: 'Invalid target (expected: project-mcp | cursor-project | vscode-project).',
+          });
+          return;
+        }
+        const installed = await installProjectMcpConfig(repoRoot, target as McpInstallTarget);
+        sendJson(res, 200, installed);
         return;
       }
 

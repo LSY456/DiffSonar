@@ -37,6 +37,9 @@ export function renderClientScript(): string {
     cachedPrompt: '',
     pendingRevert: null,        // { filePath, hunkIds, label }
     flashLine: null,
+    mcpModalOpen: false,
+    mcpTab: 'cursor',           // 'cursor' | 'claude' | 'vscode'
+    mcpSetup: null,
   };
 
   function dict() {
@@ -85,6 +88,12 @@ export function renderClientScript(): string {
     }
     const undoBtn = document.getElementById('undoBtn');
     if (undoBtn) undoBtn.title = t('undoTitle');
+    const mcpBtn = document.getElementById('mcpSetupBtn');
+    if (mcpBtn) mcpBtn.textContent = t('connectMcp');
+    const mcpModalTitle = document.getElementById('mcpModalTitle');
+    if (mcpModalTitle) mcpModalTitle.textContent = t('mcpModalTitle');
+    const mcpClose = document.getElementById('mcpModalClose');
+    if (mcpClose) mcpClose.textContent = t('mcpClose');
     const tabSemantic = document.getElementById('tabSemantic');
     if (tabSemantic) tabSemantic.textContent = t('tabSemantic');
     const tabFiles = document.getElementById('tabFiles');
@@ -1024,6 +1033,86 @@ export function renderClientScript(): string {
     });
   }
 
+  // 13.5 渲染快捷接入 MCP 弹窗（自动带入当前机器绝对路径，支持一键复制与项目级无损写入）
+  async function renderMcpModal() {
+    const modal = document.getElementById('mcpModal');
+    modal.classList.toggle('open', state.mcpModalOpen);
+    if (!state.mcpModalOpen) return;
+
+    if (!state.mcpSetup) {
+      const data = await api('/api/mcp-config');
+      state.mcpSetup = data.setup;
+    }
+
+    const d = dict();
+    const setup = state.mcpSetup;
+    const tab = state.mcpTab;
+
+    let snippet = setup.genericJson;
+    let copyLabel = d.mcpCopyBtn;
+    let installTarget = 'cursor-project';
+    let installLabel = d.mcpWriteCursor;
+    let isInstalled = setup.installedTargets['cursor-project'];
+
+    if (tab === 'claude') {
+      snippet = setup.claudeCodeCmd;
+      copyLabel = d.mcpCopyCmdBtn;
+      installTarget = 'project-mcp';
+      installLabel = d.mcpWriteProject;
+      isInstalled = setup.installedTargets['project-mcp'];
+    } else if (tab === 'vscode') {
+      snippet = setup.vscodeJson;
+      copyLabel = d.mcpCopyBtn;
+      installTarget = 'vscode-project';
+      installLabel = d.mcpWriteVscode;
+      isInstalled = setup.installedTargets['vscode-project'];
+    }
+
+    const body = document.getElementById('mcpModalBody');
+    body.innerHTML =
+      '<div class="segmented" style="grid-template-columns:1fr 1fr 1fr">'
+      + '<button class="' + (tab === 'cursor' ? 'active' : '') + '" data-mcp-tab="cursor">' + esc(d.mcpTabCursor) + '</button>'
+      + '<button class="' + (tab === 'claude' ? 'active' : '') + '" data-mcp-tab="claude">' + esc(d.mcpTabClaude) + '</button>'
+      + '<button class="' + (tab === 'vscode' ? 'active' : '') + '" data-mcp-tab="vscode">' + esc(d.mcpTabVscode) + '</button>'
+      + '</div>'
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">'
+      + '<span style="font-size:11px;font-family:var(--mono);color:var(--text-muted)">cwd: ' + esc(setup.repoRoot) + '</span>'
+      + (isInstalled ? '<span class="tag t-ok">' + esc(d.mcpInstalledBadge) + '</span>' : '')
+      + '</div>'
+      + '<div class="prompt-preview" style="max-height:220px;color:var(--text-primary)">' + esc(snippet) + '</div>'
+      + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+      + '<button class="btn btn-primary" id="mcpCopySnippetBtn">' + esc(copyLabel) + '</button>'
+      + '<button class="btn" id="mcpInstallTargetBtn">' + esc(installLabel) + '</button>'
+      + '</div>'
+      + '<div style="font-size:12px;color:var(--text-secondary);line-height:1.6">' + esc(d.mcpGuideStep) + '</div>';
+
+    body.querySelectorAll('[data-mcp-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.mcpTab = btn.getAttribute('data-mcp-tab');
+        void renderMcpModal();
+      });
+    });
+
+    document.getElementById('mcpCopySnippetBtn').addEventListener('click', async () => {
+      await navigator.clipboard.writeText(snippet);
+      showToast(t('toastMcpCopied'));
+    });
+
+    document.getElementById('mcpInstallTargetBtn').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/mcp-install', {
+          method: 'POST',
+          body: JSON.stringify({ target: installTarget }),
+        });
+        state.mcpSetup = res.setup;
+        await renderMcpModal();
+        showToast(t('toastMcpInstalled', { path: res.writtenPath }));
+      } catch (err) {
+        showToast(t('toastMcpInstallFailed', { msg: err.message }));
+      }
+    });
+  }
+
   function render() {
     applyStaticLocale();
     renderTopbar();
@@ -1031,6 +1120,9 @@ export function renderClientScript(): string {
     renderMain();
     if (state.drawerOpen) {
       void renderDrawer();
+    }
+    if (state.mcpModalOpen) {
+      void renderMcpModal();
     }
   }
 
@@ -1084,6 +1176,19 @@ export function renderClientScript(): string {
     showToast(t('toastRestored'));
   });
 
+  document.getElementById('mcpSetupBtn').addEventListener('click', () => {
+    state.mcpModalOpen = true;
+    void renderMcpModal();
+  });
+  document.getElementById('mcpModalClose').addEventListener('click', () => {
+    state.mcpModalOpen = false;
+    void renderMcpModal();
+  });
+  document.getElementById('mcpModalCloseTop').addEventListener('click', () => {
+    state.mcpModalOpen = false;
+    void renderMcpModal();
+  });
+
   document.getElementById('drawerBtn').addEventListener('click', () => {
     state.drawerOpen = !state.drawerOpen;
     void renderDrawer();
@@ -1129,6 +1234,7 @@ export function renderClientScript(): string {
     const tag = (ev.target && ev.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA';
     if (ev.key === 'Escape') {
+      if (state.mcpModalOpen) { state.mcpModalOpen = false; void renderMcpModal(); }
       if (state.drawerOpen) { state.drawerOpen = false; void renderDrawer(); }
       if (state.pendingRevert) { state.pendingRevert = null; document.getElementById('confirmModal').classList.remove('open'); }
       if (state.openComposer) { state.openComposer = null; renderMain(); }

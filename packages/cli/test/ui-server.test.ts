@@ -118,6 +118,38 @@ describe('diffsonar ui hardened localhost server', () => {
         expect(undoRes.status).toBe(200);
         const afterUndoDisk = await readFile(targetFile, 'utf8');
         expect(afterUndoDisk).toContain('catch (e) {}');
+
+        // 7. Quick MCP setup config & lossless project-level merge install
+        await writeFile(
+          join(repoDir, '.mcp.json'),
+          JSON.stringify({ mcpServers: { existingTool: { command: 'echo' } } }, null, 2),
+          'utf8',
+        );
+        const mcpCfgRes = await fetch(`${server.baseUrl}/api/mcp-config`, {
+          headers: { Authorization: `Bearer ${server.token}` },
+        });
+        expect(mcpCfgRes.status).toBe(200);
+        const mcpCfgData = (await mcpCfgRes.json()) as {
+          setup: { claudeCodeCmd: string; genericJson: string; vscodeJson: string };
+        };
+        expect(mcpCfgData.setup.claudeCodeCmd).toContain('claude mcp add diffsonar');
+        expect(mcpCfgData.setup.genericJson).toContain('"diffsonar"');
+        expect(mcpCfgData.setup.vscodeJson).toContain('"servers"');
+
+        const installRes = await fetch(`${server.baseUrl}/api/mcp-install`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ target: 'project-mcp' }),
+        });
+        expect(installRes.status).toBe(200);
+        const mergedMcp = JSON.parse(await readFile(join(repoDir, '.mcp.json'), 'utf8')) as {
+          mcpServers: Record<string, unknown>;
+        };
+        expect(mergedMcp.mcpServers.existingTool).toBeDefined();
+        expect(mergedMcp.mcpServers.diffsonar).toBeDefined();
       } finally {
         await server.close();
       }
