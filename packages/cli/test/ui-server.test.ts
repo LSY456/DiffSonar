@@ -187,7 +187,7 @@ describe('diffsonar ui hardened localhost server', () => {
         await server.close();
       }
     } finally {
-      await rm(repoDir, { recursive: true, force: true });
+      await rm(repoDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });

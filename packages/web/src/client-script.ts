@@ -1058,6 +1058,16 @@ export function renderClientScript(): string {
         );
       }
     }
+    if (sync.lastMcpConnectedAt) {
+      statusRows.push(
+        '<div style="color:var(--green-text)">🟢 '
+        + esc(t('verifyConnectedOk', {
+            client: sync.lastMcpClientName || 'MCP Agent',
+            time: formatClock(sync.lastMcpConnectedAt),
+          }))
+        + '</div>'
+      );
+    }
     if (sync.lastMcpPulledAt) {
       statusRows.push(
         '<div style="color:var(--green-text);font-weight:600">🟢 '
@@ -1067,6 +1077,12 @@ export function renderClientScript(): string {
             count: sync.lastMcpPulledCount ?? 0,
           }))
         + '</div>'
+      );
+    } else if (sync.lastMcpConnectedAt) {
+      statusRows.push(
+        '<div style="color:var(--text-secondary)">👉 '
+        + esc(t('verifyConnectedNextStep', { client: sync.lastMcpClientName || 'IDE' }))
+        + ' <button class="btn btn-sm" id="copyTriggerBtn" style="margin-top:6px">' + esc(d.copyTriggerPrompt) + '</button></div>'
       );
     } else {
       statusRows.push('<div style="color:var(--text-secondary)">⏳ ' + esc(waitingHint) + '</div>');
@@ -1131,6 +1147,14 @@ export function renderClientScript(): string {
       await navigator.clipboard.writeText(snippet);
       showToast(t('toastMcpCopied'));
     });
+
+    const triggerBtn = document.getElementById('copyTriggerBtn');
+    if (triggerBtn) {
+      triggerBtn.addEventListener('click', async () => {
+        await navigator.clipboard.writeText(t('triggerSentence'));
+        showToast(t('toastTriggerCopied'));
+      });
+    }
 
     document.getElementById('writeToAgentBtn').addEventListener('click', async () => {
       state.writingToAgent = true;
