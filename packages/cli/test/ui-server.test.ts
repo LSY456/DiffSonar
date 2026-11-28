@@ -37,10 +37,14 @@ describe('diffsonar ui hardened localhost server', () => {
       });
 
       try {
-        // 1. Serves HTML at root
+        // 1. Serves redesigned HTML at root (Unified/Split, Theme Toggle, Agent Drawer)
         const htmlRes = await fetch(`${server.baseUrl}/`);
         expect(htmlRes.status).toBe(200);
-        expect(await htmlRes.text()).toContain('DiffSonar');
+        const html = await htmlRes.text();
+        expect(html).toContain('DiffSonar');
+        expect(html).toContain('themeToggle');
+        expect(html).toContain('Agent Review Loop');
+        expect(html).toContain('Blast Radius Impact Graph');
 
         // 2. Rejects unauthorized requests with 401
         const unauthRes = await fetch(`${server.baseUrl}/api/report`);

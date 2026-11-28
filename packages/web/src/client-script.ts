@@ -1,0 +1,1107 @@
+/**
+ * DiffSonar Web 审查台客户端交互脚本。
+ * 保持纯原生零依赖实现，内置轻量语法高亮、词级 Diff、Split/Unified 切换、
+ * 行内评论编辑器、交互式 Blast Radius 图谱、应用内确认弹窗与右侧 Agent 反馈抽屉。
+ */
+export function renderClientScript(): string {
+  return `
+(() => {
+  // 1. 提取一次性 Bearer Token 并立即从地址栏擦除，避免截屏或历史记录泄露
+  const currentUrl = new URL(window.location.href);
+  const TOKEN = currentUrl.searchParams.get('token') || '';
+  if (TOKEN) {
+    currentUrl.searchParams.delete('token');
+    window.history.replaceState({}, '', currentUrl.toString());
+  }
+
+  // 2. 应用全局状态
+  const state = {
+    report: null,
+    undoCount: 0,
+    comments: [],
+    viewMode: 'semantic',       // 'semantic' | 'files'
+    diffLayout: 'unified',      // 'unified' | 'split'
+    searchQuery: '',
+    riskFilter: 'all',          // 'all' | 'critical' | 'high' | 'medium' | 'info'
+    selectedUnitId: null,
+    selectedFilePath: null,
+    collapsedGroups: new Set(['group_collapsed_noise']),
+    collapsedPanels: new Set(), // 可折叠顶部面板：'risks' | 'blast'
+    openComposer: null,         // { filePath, line }
+    drawerOpen: false,
+    cachedPrompt: '',
+    pendingRevert: null,        // { filePath, hunkIds, label }
+    flashLine: null,
+  };
+
+  // 3. 主题初始化（深色默认，支持亮色切换）
+  const savedTheme = window.localStorage.getItem('diffsonar-theme') || 'dark';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+  function updateThemeIcon() {
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const btn = document.getElementById('themeToggle');
+    if (btn) btn.textContent = isLight ? '☾' : '☀';
+  }
+  updateThemeIcon();
+
+  function showToast(message) {
+    const el = document.getElementById('toast');
+    el.textContent = message;
+    el.style.display = 'block';
+    clearTimeout(window.__dsToastTimer);
+    window.__dsToastTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + TOKEN,
+        ...(options.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(err.error || res.statusText);
+    }
+    return res.json();
+  }
+
+  // 4. 零依赖轻量语法高亮（按单遍词法正则着色，绝不破坏 HTML 转义）
+  const CODE_TOKEN_RE = /(?<cmt>\\/\\/.*$|\\/\\*[\\s\\S]*?\\*\\/|#.*$)|(?<str>'(?:\\\\.|[^'\\\\])*'|"(?:\\\\.|[^"\\\\])*"|\`(?:\\\\.|[^\`\\\\])*\`)|(?<kw>\\b(?:import|export|from|const|let|var|function|return|if|else|for|while|switch|case|break|continue|try|catch|finally|throw|async|await|class|interface|type|extends|implements|new|readonly|public|private|def|elif|except|raise|pass|with|as|lambda|yield|in|is|not|and|or|None|True|False|true|false|null|undefined)\\b)|(?<type>\\b(?:string|number|boolean|void|unknown|any|never|Promise|Record|Array|Map|Set|Error|int|float|str|bool|dict|list|tuple|Optional|Any)\\b)|(?<num>\\b\\d+(?:\\.\\d+)?\\b)/gm;
+
+  function highlightCode(rawText, language) {
+    if (!rawText) return '';
+    if (language === 'plaintext' || !language) {
+      return esc(rawText);
+    }
+    let out = '';
+    let lastIndex = 0;
+    CODE_TOKEN_RE.lastIndex = 0;
+    let match;
+    while ((match = CODE_TOKEN_RE.exec(rawText)) !== null) {
+      if (match.index > lastIndex) {
+        out += esc(rawText.slice(lastIndex, match.index));
+      }
+      const g = match.groups || {};
+      const tokenText = esc(match[0]);
+      if (g.cmt) out += '<span class="tok-cmt">' + tokenText + '</span>';
+      else if (g.str) out += '<span class="tok-str">' + tokenText + '</span>';
+      else if (g.kw) out += '<span class="tok-kw">' + tokenText + '</span>';
+      else if (g.type) out += '<span class="tok-type">' + tokenText + '</span>';
+      else if (g.num) out += '<span class="tok-num">' + tokenText + '</span>';
+      else out += tokenText;
+      lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < rawText.length) {
+      out += esc(rawText.slice(lastIndex));
+    }
+    return out;
+  }
+
+  // 5. 成对删增行的词级差异高亮（计算公共前后缀，突出展示精确改动片段）
+  function renderIntralinePair(oldText, newText, language) {
+    let prefix = 0;
+    const minLen = Math.min(oldText.length, newText.length);
+    while (prefix < minLen && oldText[prefix] === newText[prefix]) {
+      prefix++;
+    }
+    let suffix = 0;
+    while (
+      suffix < minLen - prefix &&
+      oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    // 改动覆盖整行时直接走语法高亮，避免整行套色块
+    if (prefix === 0 && suffix === 0) {
+      return {
+        oldHtml: highlightCode(oldText, language),
+        newHtml: highlightCode(newText, language),
+      };
+    }
+    const oldMid = oldText.slice(prefix, oldText.length - suffix);
+    const newMid = newText.slice(prefix, newText.length - suffix);
+    return {
+      oldHtml:
+        highlightCode(oldText.slice(0, prefix), language)
+        + (oldMid ? '<span class="w-del">' + esc(oldMid) + '</span>' : '')
+        + highlightCode(oldText.slice(oldText.length - suffix), language),
+      newHtml:
+        highlightCode(newText.slice(0, prefix), language)
+        + (newMid ? '<span class="w-add">' + esc(newMid) + '</span>' : '')
+        + highlightCode(newText.slice(newText.length - suffix), language),
+    };
+  }
+
+  // 6. 将 Hunk 行数组配对解析，同时服务 Unified 与 Split 双视图
+  function parseHunkRows(hunk) {
+    const raw = [];
+    let oldLine = hunk.oldStart;
+    let newLine = hunk.newStart;
+    for (const line of hunk.lines) {
+      if (line.startsWith('+')) {
+        raw.push({ type: 'add', oldLine: null, newLine, text: line.slice(1) });
+        newLine++;
+      } else if (line.startsWith('-')) {
+        raw.push({ type: 'del', oldLine, newLine: null, text: line.slice(1) });
+        oldLine++;
+      } else if (line.startsWith('\\\\')) {
+        raw.push({ type: 'meta', oldLine: null, newLine: null, text: line });
+      } else {
+        raw.push({ type: 'ctx', oldLine, newLine, text: line.slice(1) });
+        oldLine++;
+        newLine++;
+      }
+    }
+
+    // 把相邻的 del/add 块做行配对，便于 Split 并排与词级高亮
+    const paired = [];
+    let i = 0;
+    while (i < raw.length) {
+      if (raw[i].type === 'del') {
+        const dels = [];
+        while (i < raw.length && raw[i].type === 'del') dels.push(raw[i++]);
+        const adds = [];
+        while (i < raw.length && raw[i].type === 'add') adds.push(raw[i++]);
+        const count = Math.max(dels.length, adds.length);
+        for (let k = 0; k < count; k++) {
+          paired.push({ left: dels[k] || null, right: adds[k] || null, kind: 'change' });
+        }
+      } else if (raw[i].type === 'add') {
+        paired.push({ left: null, right: raw[i++], kind: 'change' });
+      } else {
+        const row = raw[i++];
+        paired.push({ left: row, right: row, kind: row.type });
+      }
+    }
+    return { raw, paired };
+  }
+
+  function buildUnitMap(report) {
+    const map = new Map();
+    for (const f of report.files) {
+      for (const u of f.units) {
+        map.set(u.id, { unit: u, file: f });
+      }
+    }
+    return map;
+  }
+
+  function symbolKindShort(kind) {
+    if (kind === 'function') return 'fn';
+    if (kind === 'method') return 'm';
+    if (kind === 'class') return 'cls';
+    if (kind === 'interface' || kind === 'type') return 'T';
+    if (kind === 'import') return 'imp';
+    return '§';
+  }
+
+  function changeKindBadge(unit) {
+    if (unit.riskIds.length > 0) {
+      return '<span class="tag t-risk">' + unit.riskIds.length + ' risk</span>';
+    }
+    if (unit.changeKind === 'signature_changed') return '<span class="tag t-sig">sig</span>';
+    if (unit.changeKind === 'added') return '<span class="tag t-add">add</span>';
+    if (unit.changeKind === 'deleted') return '<span class="tag t-del">del</span>';
+    if (unit.changeKind === 'moved') return '<span class="tag">moved</span>';
+    if (unit.changeKind === 'noise_format') return '<span class="tag">fmt</span>';
+    if (unit.changeKind === 'noise_import') return '<span class="tag">imp</span>';
+    return '<span class="tag">mod</span>';
+  }
+
+  // 7. 渲染顶部指挥栏
+  function renderTopbar() {
+    const r = state.report;
+    if (!r) return;
+    const repoName = (r.repoRoot || '').split('/').pop() || 'repo';
+    document.getElementById('repoName').textContent = repoName;
+    document.getElementById('modeLabel').textContent = r.target.mode + ' · ' + r.metrics.durationMs + 'ms';
+
+    const m = r.metrics;
+    const totalLines = Math.max(1, m.totalAddedLines + m.totalDeletedLines);
+    const addPct = Math.round((m.totalAddedLines / totalLines) * 100);
+    const delPct = 100 - addPct;
+    const noisePct = Math.round(m.noiseReductionRatio * 100);
+
+    const chips = [
+      '<span class="stat-chip">Files <strong>' + m.filesChanged + '</strong></span>',
+      '<span class="stat-chip"><strong style="color:var(--green-text)">+' + m.totalAddedLines + '</strong> <strong style="color:var(--critical-text)">-' + m.totalDeletedLines + '</strong><span class="mini-bar"><span class="mini-bar-add" style="width:' + addPct + '%"></span><span class="mini-bar-del" style="width:' + delPct + '%"></span></span></span>',
+      '<span class="stat-chip">Noise <strong>' + noisePct + '%</strong><span class="mini-bar"><span class="mini-bar-noise" style="width:' + noisePct + '%"></span></span></span>',
+    ];
+
+    const totalRisks = m.riskCounts.critical + m.riskCounts.high + m.riskCounts.medium + m.riskCounts.info;
+    if (totalRisks === 0) {
+      chips.push('<span class="stat-chip sev-ok">✓ 0 Risks</span>');
+    } else {
+      if (m.riskCounts.critical) chips.push('<span class="stat-chip clickable sev-crit" data-jump-sev="critical">CRIT <strong>' + m.riskCounts.critical + '</strong></span>');
+      if (m.riskCounts.high) chips.push('<span class="stat-chip clickable sev-high" data-jump-sev="high">HIGH <strong>' + m.riskCounts.high + '</strong></span>');
+      if (m.riskCounts.medium) chips.push('<span class="stat-chip clickable sev-med" data-jump-sev="medium">MED <strong>' + m.riskCounts.medium + '</strong></span>');
+    }
+
+    const bar = document.getElementById('telemetryBar');
+    bar.innerHTML = chips.join('');
+    bar.querySelectorAll('[data-jump-sev]').forEach((el) => {
+      el.addEventListener('click', () => {
+        state.riskFilter = el.getAttribute('data-jump-sev');
+        state.collapsedPanels.delete('risks');
+        renderMain();
+      });
+    });
+
+    const undoBtn = document.getElementById('undoBtn');
+    undoBtn.textContent = 'Undo (' + state.undoCount + ')';
+    undoBtn.disabled = state.undoCount === 0;
+
+    const pendingCount = state.comments.filter((c) => c.status !== 'addressed').length;
+    document.getElementById('drawerBtn').textContent = 'Agent Prompt (' + pendingCount + ')';
+  }
+
+  // 8. 渲染左侧语义导航栏
+  function getVisibleUnitIds() {
+    const r = state.report;
+    if (!r) return [];
+    const ids = [];
+    const q = state.searchQuery.toLowerCase();
+    const unitMap = buildUnitMap(r);
+    for (const g of r.readingGroups) {
+      if (state.collapsedGroups.has(g.id)) continue;
+      for (const uid of g.unitIds) {
+        const entry = unitMap.get(uid);
+        if (!entry) continue;
+        if (q && !entry.unit.name.toLowerCase().includes(q) && !entry.unit.filePath.toLowerCase().includes(q)) {
+          continue;
+        }
+        ids.push(uid);
+      }
+    }
+    return ids;
+  }
+
+  function renderSidebar() {
+    const r = state.report;
+    const list = document.getElementById('sidebarList');
+    if (!r || r.files.length === 0) {
+      list.innerHTML = '<div class="empty-state">No working changes</div>';
+      return;
+    }
+
+    const q = state.searchQuery.toLowerCase();
+
+    if (state.viewMode === 'files') {
+      const filteredFiles = r.files.filter((f) => !q || f.filePath.toLowerCase().includes(q));
+      if (filteredFiles.length === 0) {
+        list.innerHTML = '<div class="empty-state">No matching files</div>';
+        return;
+      }
+      list.innerHTML = filteredFiles.map((f) => {
+        const active = state.selectedFilePath === f.filePath && !state.selectedUnitId ? ' active' : '';
+        const riskCount = f.units.reduce((acc, u) => acc + u.riskIds.length, 0);
+        return '<div class="nav-item' + active + '" data-file="' + esc(f.filePath) + '">'
+          + '<div class="nav-item-main"><span class="kind-dot ' + (riskCount ? 'k-risk' : 'k-file') + '">' + (riskCount ? '!' : 'F') + '</span>'
+          + '<div style="min-width:0"><div class="nav-title">' + esc(f.filePath.split('/').pop()) + '</div>'
+          + '<div class="nav-sub">' + esc(f.filePath) + '</div></div></div>'
+          + '<span class="tag">+' + f.addedLines + ' -' + f.deletedLines + '</span></div>';
+      }).join('');
+      list.querySelectorAll('[data-file]').forEach((el) => {
+        el.addEventListener('click', () => {
+          state.selectedFilePath = el.getAttribute('data-file');
+          state.selectedUnitId = null;
+          render();
+        });
+      });
+      return;
+    }
+
+    const unitMap = buildUnitMap(r);
+    const groupsHtml = r.readingGroups.map((g) => {
+      const matchedUnits = [];
+      for (const uid of g.unitIds) {
+        const entry = unitMap.get(uid);
+        if (!entry) continue;
+        if (q && !entry.unit.name.toLowerCase().includes(q) && !entry.unit.filePath.toLowerCase().includes(q)) {
+          continue;
+        }
+        matchedUnits.push(entry);
+      }
+      if (matchedUnits.length === 0) return '';
+
+      const collapsed = !q && state.collapsedGroups.has(g.id);
+      const rows = collapsed ? '' : matchedUnits.map(({ unit }) => {
+        const active = state.selectedUnitId === unit.id ? ' active' : '';
+        const dotCls = unit.riskIds.length ? 'kind-dot k-risk' : 'kind-dot';
+        return '<div class="nav-item' + active + '" data-unit="' + esc(unit.id) + '">'
+          + '<div class="nav-item-main"><span class="' + dotCls + '">' + symbolKindShort(unit.kind) + '</span>'
+          + '<div style="min-width:0"><div class="nav-title">' + esc(unit.name) + '</div>'
+          + '<div class="nav-sub">' + esc(unit.filePath) + '</div></div></div>'
+          + changeKindBadge(unit) + '</div>';
+      }).join('');
+
+      return '<div class="nav-group">'
+        + '<div class="nav-group-hdr g-' + esc(g.kind) + '" data-group="' + esc(g.id) + '">'
+        + '<span>' + (collapsed ? '▸ ' : '▾ ') + esc(g.title) + '</span>'
+        + '<span>' + matchedUnits.length + '</span></div>'
+        + rows + '</div>';
+    }).join('');
+
+    list.innerHTML = groupsHtml || '<div class="empty-state">No matching symbols</div>';
+
+    list.querySelectorAll('[data-group]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const gid = el.getAttribute('data-group');
+        if (state.collapsedGroups.has(gid)) state.collapsedGroups.delete(gid);
+        else state.collapsedGroups.add(gid);
+        renderSidebar();
+      });
+    });
+    list.querySelectorAll('[data-unit]').forEach((el) => {
+      el.addEventListener('click', () => {
+        state.selectedUnitId = el.getAttribute('data-unit');
+        state.selectedFilePath = null;
+        render();
+      });
+    });
+  }
+
+  function jumpToLocation(filePath, line) {
+    const r = state.report;
+    if (!r) return;
+    const file = r.files.find((f) => f.filePath === filePath);
+    if (!file) {
+      showToast('File not in current diff: ' + filePath);
+      return;
+    }
+    // 优先定位到包含该行号的语义单元
+    let matchedUnit = null;
+    for (const u of file.units) {
+      const range = u.afterRange || u.beforeRange;
+      if (range && line >= range[0] && line <= range[1]) {
+        matchedUnit = u;
+        break;
+      }
+    }
+    if (matchedUnit) {
+      state.selectedUnitId = matchedUnit.id;
+      state.selectedFilePath = null;
+    } else {
+      state.selectedUnitId = null;
+      state.selectedFilePath = filePath;
+    }
+    state.flashLine = { filePath, line };
+    render();
+    const targetRow = document.querySelector('[data-diff-line="' + line + '"]');
+    if (targetRow) {
+      targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  // 9. 渲染交互式 Blast Radius SVG 图谱
+  function renderBlastRadiusCard(r) {
+    if (!r.blastRadius || !r.blastRadius.nodes || r.blastRadius.nodes.length === 0) {
+      return '';
+    }
+    const collapsed = state.collapsedPanels.has('blast');
+    const leftNodes = r.blastRadius.nodes.filter((n) => n.nodeType === 'changed_symbol');
+    const rightNodes = r.blastRadius.nodes.filter((n) => n.nodeType !== 'changed_symbol');
+    const staleCount = rightNodes.filter((n) => n.nodeType === 'impacted_caller' && !n.updatedInDiff).length;
+
+    let bodyHtml = '';
+    if (!collapsed) {
+      const rowH = 40;
+      const svgH = Math.max(leftNodes.length, rightNodes.length, 1) * rowH + 26;
+      const posMap = new Map();
+      const parts = [
+        '<defs>'
+        + '<marker id="arr-stale" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/></marker>'
+        + '<marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/></marker>'
+        + '<marker id="arr-test" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a855f7"/></marker>'
+        + '</defs>'
+      ];
+
+      leftNodes.forEach((n, i) => {
+        const x = 14;
+        const y = 14 + i * rowH;
+        posMap.set(n.id, { x: x + 236, y: y + 15 });
+        const label = n.label.length > 26 ? n.label.slice(0, 24) + '…' : n.label;
+        parts.push(
+          '<g class="blast-node" data-bnode="' + esc(n.id) + '" data-bfile="' + esc(n.filePath) + '" data-bline="' + n.line + '">'
+          + '<rect x="' + x + '" y="' + y + '" width="236" height="30" rx="7" fill="var(--bg-active)" stroke="var(--accent)" stroke-width="1.3"/>'
+          + '<text x="' + (x + 12) + '" y="' + (y + 19) + '" fill="var(--text-primary)" font-size="11.5" font-family="var(--mono)">' + esc(label) + '</text>'
+          + '</g>'
+        );
+      });
+
+      const rightMap = new Map(rightNodes.map((n) => [n.id, n]));
+      rightNodes.forEach((n, i) => {
+        const x = 370;
+        const y = 14 + i * rowH;
+        posMap.set(n.id, { x, y: y + 15 });
+        const stroke = n.nodeType === 'test_caller' ? '#a855f7' : (n.updatedInDiff ? '#22c55e' : '#ef4444');
+        const fill = n.nodeType === 'test_caller' ? 'var(--purple-soft)' : (n.updatedInDiff ? 'var(--green-soft)' : 'var(--critical-soft)');
+        const suffix = n.nodeType === 'test_caller' ? ' · test' : (n.updatedInDiff ? ' · updated' : ' · stale');
+        const shortPath = n.label.length > 30 ? '…' + n.label.slice(-28) : n.label;
+        parts.push(
+          '<g class="blast-node" data-bnode="' + esc(n.id) + '" data-bfile="' + esc(n.filePath) + '" data-bline="' + n.line + '">'
+          + '<rect x="' + x + '" y="' + y + '" width="320" height="30" rx="7" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.3"/>'
+          + '<text x="' + (x + 12) + '" y="' + (y + 19) + '" fill="var(--text-primary)" font-size="11.5" font-family="var(--mono)">' + esc(shortPath + suffix) + '</text>'
+          + '</g>'
+        );
+      });
+
+      r.blastRadius.edges.forEach((e) => {
+        const pSym = posMap.get(e.to);
+        const pCaller = posMap.get(e.from);
+        if (!pSym || !pCaller) return;
+        const callerNode = rightMap.get(e.from);
+        const isTest = e.edgeType === 'tests';
+        const isUpdated = callerNode && callerNode.updatedInDiff;
+        const stroke = isTest ? '#a855f7' : (isUpdated ? '#22c55e' : '#ef4444');
+        const marker = isTest ? 'url(#arr-test)' : (isUpdated ? 'url(#arr-ok)' : 'url(#arr-stale)');
+        const midX = (pSym.x + pCaller.x) / 2;
+        parts.push(
+          '<path class="blast-edge" data-efrom="' + esc(e.from) + '" data-eto="' + esc(e.to) + '" d="M ' + pSym.x + ' ' + pSym.y + ' C ' + midX + ' ' + pSym.y + ', ' + midX + ' ' + pCaller.y + ', ' + (pCaller.x - 4) + ' ' + pCaller.y + '" fill="none" stroke="' + stroke + '" stroke-width="1.5" opacity="0.72" marker-end="' + marker + '"/>'
+        );
+      });
+
+      bodyHtml = '<div class="blast-body">'
+        + '<div class="blast-legend" style="margin-bottom:8px">'
+        + '<span><i class="legend-dot" style="background:var(--accent)"></i>Changed Symbol</span>'
+        + '<span><i class="legend-dot" style="background:var(--critical)"></i>Un-updated Caller</span>'
+        + '<span><i class="legend-dot" style="background:var(--green)"></i>Updated in Diff</span>'
+        + '<span><i class="legend-dot" style="background:var(--purple)"></i>Test Caller</span>'
+        + '<span style="margin-left:auto;color:var(--text-muted)">Hover to trace · Click to jump</span>'
+        + '</div>'
+        + '<svg id="blastSvg" class="blast-svg" viewBox="0 0 704 ' + svgH + '" height="' + svgH + '">' + parts.join('') + '</svg>'
+        + '</div>';
+    }
+
+    return '<div class="card">'
+      + '<div class="card-hdr">'
+      + '<div class="card-hdr-left"><span class="card-title">Blast Radius Impact Graph</span>'
+      + '<span class="tag">' + leftNodes.length + ' symbol → ' + rightNodes.length + ' caller</span>'
+      + (staleCount > 0 ? '<span class="tag t-risk">' + staleCount + ' un-updated</span>' : '<span class="tag t-ok">all synced</span>')
+      + '</div>'
+      + '<button class="btn btn-sm btn-ghost" data-toggle-panel="blast">' + (collapsed ? 'Expand' : 'Collapse') + '</button>'
+      + '</div>' + bodyHtml + '</div>';
+  }
+
+  // 10. 渲染行内评论线程与内联输入框
+  function renderInlineCommentRow(filePath, line, colSpan) {
+    const lineComments = state.comments.filter((c) => c.filePath === filePath && c.line === line);
+    const isComposerOpen = state.openComposer && state.openComposer.filePath === filePath && state.openComposer.line === line;
+    if (lineComments.length === 0 && !isComposerOpen) {
+      return '';
+    }
+
+    const cards = lineComments.map((c) => {
+      const badge = c.status === 'addressed'
+        ? '<span class="tag t-ok">ADDRESSED</span>'
+        : '<span class="tag t-sig">PENDING</span>';
+      return '<div class="inline-comment-card">'
+        + '<div><div style="display:flex;gap:6px;align-items:center;margin-bottom:4px">'
+        + badge + (c.ruleId ? '<span class="tag t-risk">' + esc(c.ruleId) + '</span>' : '')
+        + '<span style="color:var(--text-muted);font-size:11px">Line ' + c.line + '</span></div>'
+        + '<div>' + esc(c.body) + '</div>'
+        + (c.resolutionNote ? '<div style="margin-top:4px;color:var(--green-text);font-size:11px">Agent: ' + esc(c.resolutionNote) + '</div>' : '')
+        + '</div>'
+        + '<button class="btn btn-sm btn-ghost" data-del-comment="' + esc(c.id) + '">✕</button>'
+        + '</div>';
+    }).join('');
+
+    const composer = isComposerOpen
+      ? '<div class="inline-composer">'
+        + '<textarea id="inlineCommentInput" placeholder="Write review feedback for ' + esc(filePath) + ':' + line + ' (Ctrl+Enter to submit)..."></textarea>'
+        + '<div style="display:flex;gap:8px;justify-content:flex-end">'
+        + '<button class="btn btn-sm" id="cancelInlineComment">Cancel</button>'
+        + '<button class="btn btn-sm btn-primary" id="submitInlineComment">Add Comment</button>'
+        + '</div></div>'
+      : '';
+
+    return '<tr class="inline-thread-row"><td colspan="' + colSpan + '">' + cards + composer + '</td></tr>';
+  }
+
+  // 11. 渲染单个 Hunk（支持 Unified 与 Split 并排双视图）
+  function renderHunkBlock(file, hunk) {
+    const { raw, paired } = parseHunkRows(hunk);
+    const revertBtn = state.report.target.mode === 'working'
+      ? '<button class="btn btn-sm btn-danger" data-revert-file="' + esc(file.filePath) + '" data-revert-hunks="' + esc(hunk.id) + '" data-revert-label="1 hunk in ' + esc(file.filePath) + '">Revert Hunk</button>'
+      : '';
+
+    let tableHtml = '';
+
+    if (state.diffLayout === 'split') {
+      const rows = paired.map((pair) => {
+        const l = pair.left;
+        const r = pair.right;
+        let leftHtml = '';
+        let rightHtml = '';
+        if (pair.kind === 'change' && l && r) {
+          const intra = renderIntralinePair(l.text, r.text, file.language);
+          leftHtml = intra.oldHtml;
+          rightHtml = intra.newHtml;
+        } else {
+          leftHtml = l ? highlightCode(l.text, file.language) : '';
+          rightHtml = r ? highlightCode(r.text, file.language) : '';
+        }
+        const lCls = l ? (l.type === 'del' ? 'diff-td-del' : '') : 'diff-td-empty';
+        const rCls = r ? (r.type === 'add' ? 'diff-td-add' : '') : 'diff-td-empty';
+        const targetLine = (r && r.newLine) || (l && l.oldLine) || 1;
+        const flashCls = state.flashLine && state.flashLine.filePath === file.filePath && state.flashLine.line === targetLine ? ' flash' : '';
+
+        return '<tr class="diff-tr' + flashCls + '" data-diff-line="' + targetLine + '">'
+          + '<td class="ln ' + lCls + '">' + (l && l.oldLine ? l.oldLine : '') + '</td>'
+          + '<td class="code ' + lCls + '">' + leftHtml + '</td>'
+          + '<td class="ln ' + rCls + '">' + (r && r.newLine ? r.newLine : '') + '</td>'
+          + '<td class="code ' + rCls + '"><button class="line-add-btn" style="margin-right:6px" data-open-composer="' + esc(file.filePath) + '" data-line="' + targetLine + '">+</button>' + rightHtml + '</td>'
+          + '</tr>'
+          + renderInlineCommentRow(file.filePath, targetLine, 4);
+      }).join('');
+
+      tableHtml = '<table class="diff-table split"><colgroup><col class="col-ln"/><col class="col-code"/><col class="col-ln"/><col class="col-code"/></colgroup><tbody>' + rows + '</tbody></table>';
+    } else {
+      // Unified 视图，对紧邻的一对 del/add 也施加词级高亮
+      const rows = [];
+      for (let i = 0; i < raw.length; i++) {
+        const cur = raw[i];
+        const next = raw[i + 1];
+        let codeHtml = highlightCode(cur.text, file.language);
+        let skipNext = false;
+
+        if (cur.type === 'del' && next && next.type === 'add') {
+          const intra = renderIntralinePair(cur.text, next.text, file.language);
+          codeHtml = intra.oldHtml;
+          const delLine = cur.oldLine || 1;
+          const addLine = next.newLine || 1;
+          rows.push(
+            '<tr class="diff-tr del" data-diff-line="' + delLine + '">'
+            + '<td class="ln">' + delLine + '</td><td class="ln"></td>'
+            + '<td class="act"><button class="line-add-btn" data-open-composer="' + esc(file.filePath) + '" data-line="' + delLine + '">+</button></td>'
+            + '<td class="code"><span style="color:var(--critical-text);user-select:none">- </span>' + codeHtml + '</td></tr>'
+          );
+          rows.push(
+            '<tr class="diff-tr add" data-diff-line="' + addLine + '">'
+            + '<td class="ln"></td><td class="ln">' + addLine + '</td>'
+            + '<td class="act"><button class="line-add-btn" data-open-composer="' + esc(file.filePath) + '" data-line="' + addLine + '">+</button></td>'
+            + '<td class="code"><span style="color:var(--green-text);user-select:none">+ </span>' + intra.newHtml + '</td></tr>'
+            + renderInlineCommentRow(file.filePath, addLine, 4)
+          );
+          skipNext = true;
+        }
+
+        if (skipNext) {
+          i++;
+          continue;
+        }
+
+        const prefix = cur.type === 'add' ? '<span style="color:var(--green-text);user-select:none">+ </span>'
+          : cur.type === 'del' ? '<span style="color:var(--critical-text);user-select:none">- </span>'
+          : '<span style="color:var(--text-muted);user-select:none">  </span>';
+        const targetLine = cur.newLine || cur.oldLine || 1;
+        const flashCls = state.flashLine && state.flashLine.filePath === file.filePath && state.flashLine.line === targetLine ? ' flash' : '';
+
+        rows.push(
+          '<tr class="diff-tr ' + cur.type + flashCls + '" data-diff-line="' + targetLine + '">'
+          + '<td class="ln">' + (cur.oldLine || '') + '</td>'
+          + '<td class="ln">' + (cur.newLine || '') + '</td>'
+          + '<td class="act"><button class="line-add-btn" data-open-composer="' + esc(file.filePath) + '" data-line="' + targetLine + '">+</button></td>'
+          + '<td class="code">' + prefix + codeHtml + '</td></tr>'
+          + renderInlineCommentRow(file.filePath, targetLine, 4)
+        );
+      }
+
+      tableHtml = '<table class="diff-table unified"><colgroup><col class="col-ln"/><col class="col-ln"/><col class="col-act"/><col/></colgroup><tbody>' + rows.join('') + '</tbody></table>';
+    }
+
+    return '<div class="hunk-bar"><span>' + esc(hunk.header) + '</span>' + revertBtn + '</div>'
+      + '<div class="diff-wrap">' + tableHtml + '</div>';
+  }
+
+  // 12. 渲染主工作区
+  function renderMain() {
+    const r = state.report;
+    const main = document.getElementById('mainPane');
+    if (!r || r.files.length === 0) {
+      main.innerHTML = '<div class="card"><div class="empty-state"><h3>Working Tree Clean</h3><div>Make an edit or run your AI coding agent — DiffSonar updates live via SSE.</div></div></div>';
+      return;
+    }
+
+    const blocks = [];
+
+    // A. AI 风险雷达面板
+    if (r.risks.length > 0) {
+      const collapsed = state.collapsedPanels.has('risks');
+      const filteredRisks = state.riskFilter === 'all'
+        ? r.risks
+        : r.risks.filter((x) => x.severity === state.riskFilter);
+      const queuedRuleLocations = new Set(state.comments.map((c) => c.ruleId + ':' + c.filePath + ':' + c.line));
+
+      const pills = ['all', 'critical', 'high', 'medium', 'info'].map((sev) => {
+        const active = state.riskFilter === sev ? ' active' : '';
+        const count = sev === 'all' ? r.risks.length : r.metrics.riskCounts[sev];
+        if (sev !== 'all' && !count) return '';
+        return '<button class="filter-pill' + active + '" data-risk-filter="' + sev + '">' + sev.toUpperCase() + ' (' + count + ')</button>';
+      }).join('');
+
+      let listHtml = '';
+      if (!collapsed) {
+        listHtml = filteredRisks.map((risk) => {
+          const callers = (risk.evidence && risk.evidence.affectedCallers) || [];
+          const callerHtml = callers.length > 0
+            ? '<div class="caller-chips">' + callers.slice(0, 6).map((c) =>
+                '<span class="tag ' + (c.updatedInDiff ? 't-ok' : 't-risk') + '">' + esc(c.filePath) + ':' + c.line + (c.updatedInDiff ? ' ✓' : ' stale') + '</span>'
+              ).join('') + '</div>'
+            : '';
+          const key = risk.ruleId + ':' + risk.filePath + ':' + risk.lineRange[0];
+          const isQueued = queuedRuleLocations.has(key);
+
+          return '<div class="risk-item sev-' + esc(risk.severity) + '">'
+            + '<div style="min-width:0">'
+            + '<div class="risk-meta">'
+            + '<span class="sev-badge ' + esc(risk.severity) + '">' + esc(risk.severity) + '</span>'
+            + '<span class="tag">' + esc(risk.ruleId) + '</span>'
+            + '<a class="risk-loc" data-jump-file="' + esc(risk.filePath) + '" data-jump-line="' + risk.lineRange[0] + '">' + esc(risk.filePath) + ':' + risk.lineRange[0] + '</a>'
+            + '<strong style="font-size:13px">' + esc(risk.title) + '</strong>'
+            + '</div>'
+            + '<div class="risk-summary">' + esc(risk.summary) + '</div>'
+            + callerHtml
+            + '</div>'
+            + '<button class="btn btn-sm ' + (isQueued ? '' : 'btn-primary') + '" data-queue-risk="' + esc(risk.id) + '" ' + (isQueued ? 'disabled' : '') + '>'
+            + (isQueued ? '✓ Queued' : '+ Queue AI Fix') + '</button>'
+            + '</div>';
+        }).join('');
+      }
+
+      blocks.push(
+        '<div class="card">'
+        + '<div class="card-hdr">'
+        + '<div class="card-hdr-left"><span class="card-title">AI Risk Radar</span><div class="filter-pills">' + pills + '</div></div>'
+        + '<button class="btn btn-sm btn-ghost" data-toggle-panel="risks">' + (collapsed ? 'Expand' : 'Collapse') + '</button>'
+        + '</div>'
+        + listHtml + '</div>'
+      );
+    }
+
+    // B. 交互式 Blast Radius 图谱
+    const blastCard = renderBlastRadiusCard(r);
+    if (blastCard) blocks.push(blastCard);
+
+    // C. 选中单元或文件的 Diff 审查卡片
+    const unitMap = buildUnitMap(r);
+    let targetFile = null;
+    let targetHunks = [];
+    let titleHtml = '';
+    let revertAllIds = [];
+    let revertLabel = '';
+
+    if (state.selectedUnitId && unitMap.has(state.selectedUnitId)) {
+      const { unit, file } = unitMap.get(state.selectedUnitId);
+      targetFile = file;
+      const idSet = new Set(unit.hunkIds);
+      targetHunks = file.hunks.filter((h) => idSet.has(h.id));
+      titleHtml = '<span style="font-family:var(--mono);color:var(--text-secondary)">' + esc(unit.filePath) + '</span>'
+        + '<span style="color:var(--text-muted)">/</span>'
+        + '<span class="card-title">' + esc(unit.name) + '</span>'
+        + changeKindBadge(unit);
+      revertAllIds = unit.hunkIds;
+      revertLabel = unit.name + ' in ' + unit.filePath;
+    } else {
+      targetFile = r.files.find((f) => f.filePath === state.selectedFilePath) || r.files[0];
+      targetHunks = targetFile.hunks;
+      titleHtml = '<span class="card-title" style="font-family:var(--mono)">' + esc(targetFile.filePath) + '</span>'
+        + '<span class="tag t-add">+' + targetFile.addedLines + '</span>'
+        + '<span class="tag t-del">-' + targetFile.deletedLines + '</span>';
+      revertAllIds = targetFile.hunks.map((h) => h.id);
+      revertLabel = targetFile.filePath;
+    }
+
+    const layoutToggle = '<div class="segmented" style="width:144px">'
+      + '<button id="btnUnified" class="' + (state.diffLayout === 'unified' ? 'active' : '') + '">Unified</button>'
+      + '<button id="btnSplit" class="' + (state.diffLayout === 'split' ? 'active' : '') + '">Split</button>'
+      + '</div>';
+
+    const revertUnitBtn = state.report.target.mode === 'working' && revertAllIds.length > 0
+      ? '<button class="btn btn-sm btn-danger" data-revert-file="' + esc(targetFile.filePath) + '" data-revert-hunks="' + esc(revertAllIds.join(',')) + '" data-revert-label="' + esc(revertLabel) + '">Revert Selected</button>'
+      : '';
+
+    const hunksHtml = targetHunks.length > 0
+      ? targetHunks.map((h) => renderHunkBlock(targetFile, h)).join('')
+      : '<div class="empty-state">No hunks to display for this selection.</div>';
+
+    blocks.push(
+      '<div class="card">'
+      + '<div class="card-hdr">'
+      + '<div class="card-hdr-left">' + titleHtml + '</div>'
+      + '<div style="display:flex;align-items:center;gap:8px">' + layoutToggle + revertUnitBtn + '</div>'
+      + '</div>'
+      + hunksHtml + '</div>'
+    );
+
+    main.innerHTML = blocks.join('');
+    bindMainEvents(main, r);
+  }
+
+  function bindMainEvents(main, r) {
+    // 面板折叠
+    main.querySelectorAll('[data-toggle-panel]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-toggle-panel');
+        if (state.collapsedPanels.has(key)) state.collapsedPanels.delete(key);
+        else state.collapsedPanels.add(key);
+        renderMain();
+      });
+    });
+
+    // 风险等级筛选
+    main.querySelectorAll('[data-risk-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.riskFilter = btn.getAttribute('data-risk-filter');
+        renderMain();
+      });
+    });
+
+    // 点击风险路径直接跳到代码行
+    main.querySelectorAll('[data-jump-file]').forEach((el) => {
+      el.addEventListener('click', () => {
+        jumpToLocation(el.getAttribute('data-jump-file'), Number(el.getAttribute('data-jump-line') || '1'));
+      });
+    });
+
+    // Blast Radius SVG 悬停高亮关联边与点击跳转
+    const blastSvg = document.getElementById('blastSvg');
+    if (blastSvg) {
+      const edges = Array.from(blastSvg.querySelectorAll('.blast-edge'));
+      const nodes = Array.from(blastSvg.querySelectorAll('.blast-node'));
+      nodes.forEach((nodeEl) => {
+        const nid = nodeEl.getAttribute('data-bnode');
+        nodeEl.addEventListener('mouseenter', () => {
+          blastSvg.classList.add('has-hover');
+          const connected = new Set([nid]);
+          edges.forEach((edgeEl) => {
+            const from = edgeEl.getAttribute('data-efrom');
+            const to = edgeEl.getAttribute('data-eto');
+            if (from === nid || to === nid) {
+              edgeEl.classList.add('hi');
+              connected.add(from);
+              connected.add(to);
+            } else {
+              edgeEl.classList.remove('hi');
+            }
+          });
+          nodes.forEach((other) => {
+            other.classList.toggle('hi', connected.has(other.getAttribute('data-bnode')));
+          });
+        });
+        nodeEl.addEventListener('mouseleave', () => {
+          blastSvg.classList.remove('has-hover');
+          edges.forEach((e) => e.classList.remove('hi'));
+          nodes.forEach((n) => n.classList.remove('hi'));
+        });
+        nodeEl.addEventListener('click', () => {
+          jumpToLocation(nodeEl.getAttribute('data-bfile'), Number(nodeEl.getAttribute('data-bline') || '1'));
+        });
+      });
+    }
+
+    // Unified / Split 切换
+    const btnUnified = document.getElementById('btnUnified');
+    const btnSplit = document.getElementById('btnSplit');
+    if (btnUnified) btnUnified.addEventListener('click', () => { state.diffLayout = 'unified'; renderMain(); });
+    if (btnSplit) btnSplit.addEventListener('click', () => { state.diffLayout = 'split'; renderMain(); });
+
+    // 一键加入风险修复队列
+    main.querySelectorAll('[data-queue-risk]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const risk = r.risks.find((x) => x.id === btn.getAttribute('data-queue-risk'));
+        if (!risk) return;
+        const data = await api('/api/comments', {
+          method: 'POST',
+          body: JSON.stringify({
+            filePath: risk.filePath,
+            line: risk.lineRange[0],
+            symbolName: risk.symbolName,
+            ruleId: risk.ruleId,
+            body: risk.suggestedFixPrompt,
+          }),
+        });
+        state.comments = data.comments;
+        render();
+        showToast('Queued AI fix for ' + risk.ruleId);
+      });
+    });
+
+    // 打开行内评论输入框
+    main.querySelectorAll('[data-open-composer]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.openComposer = {
+          filePath: btn.getAttribute('data-open-composer'),
+          line: Number(btn.getAttribute('data-line') || '1'),
+        };
+        renderMain();
+        const input = document.getElementById('inlineCommentInput');
+        if (input) input.focus();
+      });
+    });
+
+    // 行内评论提交与取消
+    const cancelBtn = document.getElementById('cancelInlineComment');
+    const submitBtn = document.getElementById('submitInlineComment');
+    const inputEl = document.getElementById('inlineCommentInput');
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => { state.openComposer = null; renderMain(); });
+    }
+    const doSubmitComment = async () => {
+      if (!state.openComposer || !inputEl) return;
+      const text = inputEl.value.trim();
+      if (!text) return;
+      const data = await api('/api/comments', {
+        method: 'POST',
+        body: JSON.stringify({
+          filePath: state.openComposer.filePath,
+          line: state.openComposer.line,
+          body: text,
+        }),
+      });
+      state.comments = data.comments;
+      state.openComposer = null;
+      render();
+      showToast('Review comment added');
+    };
+    if (submitBtn) submitBtn.addEventListener('click', doSubmitComment);
+    if (inputEl) {
+      inputEl.addEventListener('keydown', (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') doSubmitComment();
+        if (ev.key === 'Escape') { state.openComposer = null; renderMain(); }
+      });
+    }
+
+    // 删除单条评论
+    main.querySelectorAll('[data-del-comment]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const data = await api('/api/comments/' + encodeURIComponent(btn.getAttribute('data-del-comment')), { method: 'DELETE' });
+        state.comments = data.comments;
+        render();
+      });
+    });
+
+    // 触发应用内 Revert 确认弹窗
+    main.querySelectorAll('[data-revert-file]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.pendingRevert = {
+          filePath: btn.getAttribute('data-revert-file'),
+          hunkIds: (btn.getAttribute('data-revert-hunks') || '').split(',').filter(Boolean),
+          label: btn.getAttribute('data-revert-label') || 'selected hunks',
+        };
+        document.getElementById('modalDesc').textContent =
+          'Revert ' + state.pendingRevert.hunkIds.length + ' hunk(s) for "' + state.pendingRevert.label + '"? A local snapshot will be saved so you can Undo anytime.';
+        document.getElementById('confirmModal').classList.add('open');
+      });
+    });
+  }
+
+  // 13. 渲染右侧 Agent 反馈抽屉
+  async function renderDrawer() {
+    const drawer = document.getElementById('agentDrawer');
+    const backdrop = document.getElementById('drawerBackdrop');
+    drawer.classList.toggle('open', state.drawerOpen);
+    backdrop.classList.toggle('open', state.drawerOpen);
+    if (!state.drawerOpen) return;
+
+    const promptData = await api('/api/export-prompt', { method: 'POST' });
+    state.cachedPrompt = promptData.prompt || '';
+
+    const body = document.getElementById('drawerBody');
+    const listHtml = state.comments.length === 0
+      ? '<div class="empty-state" style="padding:20px">No manual comments queued yet. Click "+" on any diff line or "+ Queue AI Fix" on any risk.</div>'
+      : state.comments.map((c) => {
+          const statusTag = c.status === 'addressed'
+            ? '<span class="tag t-ok">ADDRESSED</span>'
+            : '<span class="tag t-sig">PENDING</span>';
+          return '<div class="inline-comment-card">'
+            + '<div style="min-width:0"><div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;flex-wrap:wrap">'
+            + statusTag + '<strong style="font-family:var(--mono);font-size:11px">' + esc(c.filePath) + ':' + c.line + '</strong>'
+            + (c.ruleId ? '<span class="tag t-risk">' + esc(c.ruleId) + '</span>' : '')
+            + '</div><div style="color:var(--text-secondary)">' + esc(c.body) + '</div>'
+            + (c.resolutionNote ? '<div style="margin-top:4px;color:var(--green-text);font-size:11px">Agent: ' + esc(c.resolutionNote) + '</div>' : '')
+            + '</div><button class="btn btn-sm btn-ghost" data-drawer-del="' + esc(c.id) + '">✕</button></div>';
+        }).join('');
+
+    body.innerHTML =
+      '<div><div style="font-weight:600;margin-bottom:6px">Queued Comments (' + state.comments.length + ')</div>' + listHtml + '</div>'
+      + '<div><div style="font-weight:600;margin-bottom:6px">Structured Agent Prompt Preview</div>'
+      + '<div class="prompt-preview">' + esc(state.cachedPrompt) + '</div>'
+      + '<div style="margin-top:8px;font-size:11px;color:var(--text-muted)">Tip: Connected MCP agents (<code>diffsonar mcp</code>) automatically pull pending comments and mark them ADDRESSED live.</div></div>';
+
+    body.querySelectorAll('[data-drawer-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const data = await api('/api/comments/' + encodeURIComponent(btn.getAttribute('data-drawer-del')), { method: 'DELETE' });
+        state.comments = data.comments;
+        render();
+      });
+    });
+  }
+
+  function render() {
+    renderTopbar();
+    renderSidebar();
+    renderMain();
+    if (state.drawerOpen) {
+      void renderDrawer();
+    }
+  }
+
+  // 14. 全局事件绑定与快捷键
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', next);
+    window.localStorage.setItem('diffsonar-theme', next);
+    updateThemeIcon();
+  });
+
+  document.getElementById('tabSemantic').addEventListener('click', () => {
+    state.viewMode = 'semantic';
+    document.getElementById('tabSemantic').classList.add('active');
+    document.getElementById('tabFiles').classList.remove('active');
+    renderSidebar();
+  });
+
+  document.getElementById('tabFiles').addEventListener('click', () => {
+    state.viewMode = 'files';
+    document.getElementById('tabFiles').classList.add('active');
+    document.getElementById('tabSemantic').classList.remove('active');
+    renderSidebar();
+  });
+
+  document.getElementById('searchInput').addEventListener('input', (ev) => {
+    state.searchQuery = ev.target.value || '';
+    renderSidebar();
+  });
+
+  document.getElementById('refreshBtn').addEventListener('click', async () => {
+    const data = await api('/api/refresh', { method: 'POST' });
+    state.report = data.report;
+    state.undoCount = data.undoCount;
+    state.comments = data.comments || state.comments;
+    render();
+    showToast('Analysis refreshed');
+  });
+
+  document.getElementById('undoBtn').addEventListener('click', async () => {
+    const data = await api('/api/undo', { method: 'POST' });
+    state.report = data.report;
+    state.undoCount = data.undoCount;
+    render();
+    showToast('Restored previous file state');
+  });
+
+  document.getElementById('drawerBtn').addEventListener('click', () => {
+    state.drawerOpen = !state.drawerOpen;
+    void renderDrawer();
+  });
+  document.getElementById('closeDrawerBtn').addEventListener('click', () => {
+    state.drawerOpen = false;
+    void renderDrawer();
+  });
+  document.getElementById('drawerBackdrop').addEventListener('click', () => {
+    state.drawerOpen = false;
+    void renderDrawer();
+  });
+  document.getElementById('copyPromptDrawerBtn').addEventListener('click', async () => {
+    const data = await api('/api/export-prompt', { method: 'POST' });
+    await navigator.clipboard.writeText(data.prompt);
+    showToast('Copied structured Agent prompt to clipboard');
+  });
+
+  // 应用内确认弹窗事件
+  document.getElementById('modalCancel').addEventListener('click', () => {
+    state.pendingRevert = null;
+    document.getElementById('confirmModal').classList.remove('open');
+  });
+  document.getElementById('modalConfirm').addEventListener('click', async () => {
+    if (!state.pendingRevert) return;
+    const req = state.pendingRevert;
+    state.pendingRevert = null;
+    document.getElementById('confirmModal').classList.remove('open');
+    try {
+      const data = await api('/api/revert', {
+        method: 'POST',
+        body: JSON.stringify({ filePath: req.filePath, hunkIds: req.hunkIds }),
+      });
+      state.report = data.report;
+      state.undoCount = data.undoCount;
+      render();
+      showToast('Reverted cleanly — click Undo anytime');
+    } catch (err) {
+      showToast('Revert failed: ' + err.message);
+    }
+  });
+
+  // 键盘快捷键：/ 聚焦搜索，j/k 切换语义单元，Esc 关闭浮层
+  window.addEventListener('keydown', (ev) => {
+    const tag = (ev.target && ev.target.tagName) || '';
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA';
+    if (ev.key === 'Escape') {
+      if (state.drawerOpen) { state.drawerOpen = false; void renderDrawer(); }
+      if (state.pendingRevert) { state.pendingRevert = null; document.getElementById('confirmModal').classList.remove('open'); }
+      if (state.openComposer) { state.openComposer = null; renderMain(); }
+      return;
+    }
+    if (typing) return;
+    if (ev.key === '/') {
+      ev.preventDefault();
+      document.getElementById('searchInput').focus();
+    } else if (ev.key === 'j' || ev.key === 'k') {
+      const ids = getVisibleUnitIds();
+      if (ids.length === 0) return;
+      const curIdx = ids.indexOf(state.selectedUnitId);
+      const nextIdx = ev.key === 'j'
+        ? Math.min(ids.length - 1, curIdx + 1)
+        : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+      state.selectedUnitId = ids[nextIdx];
+      state.selectedFilePath = null;
+      render();
+    }
+  });
+
+  // 15. 启动拉取与 SSE 实时监听
+  async function boot() {
+    const data = await api('/api/report');
+    state.report = data.report;
+    state.undoCount = data.undoCount;
+    state.comments = data.comments || [];
+    const firstNonNoise = state.report.readingGroups.find((g) => !g.defaultCollapsed);
+    if (firstNonNoise && firstNonNoise.unitIds[0]) {
+      state.selectedUnitId = firstNonNoise.unitIds[0];
+    }
+    render();
+
+    const dot = document.getElementById('liveDot');
+    const es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+    es.onopen = () => { if (dot) dot.classList.remove('offline'); };
+    es.onerror = () => { if (dot) dot.classList.add('offline'); };
+    es.addEventListener('report', (ev) => {
+      const payload = JSON.parse(ev.data);
+      state.report = payload.report;
+      state.undoCount = payload.undoCount;
+      if (Array.isArray(payload.comments)) {
+        state.comments = payload.comments;
+      }
+      render();
+    });
+  }
+
+  boot().catch((err) => {
+    document.getElementById('mainPane').innerHTML =
+      '<div class="card"><div class="empty-state"><h3>Failed to load DiffSonar</h3><div>' + esc(err.message) + '</div></div></div>';
+  });
+})();
+`;
+}
