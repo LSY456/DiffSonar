@@ -43,6 +43,8 @@ export function renderClientScript(): string {
     agentSync: {},
     lastProbe: null,
     writingToAgent: false,
+    drawerRenderSeq: 0,
+    hasBootedSse: false,
   };
 
   function dict() {
@@ -833,8 +835,11 @@ export function renderClientScript(): string {
       + hunksHtml + '</div>'
     );
 
+    // 保留滚动位置，避免 Agent 实时改代码时页面跳回顶部打断阅读
+    const prevScrollTop = main.scrollTop;
     main.innerHTML = blocks.join('');
     bindMainEvents(main, r);
+    main.scrollTop = prevScrollTop;
   }
 
   function bindMainEvents(main, r) {
@@ -1005,10 +1010,15 @@ export function renderClientScript(): string {
     backdrop.classList.toggle('open', state.drawerOpen);
     if (!state.drawerOpen) return;
 
+    const seq = ++state.drawerRenderSeq;
     const [promptData, mcpData] = await Promise.all([
-      api('/api/export-prompt', { method: 'POST' }),
+      state.cachedPrompt
+        ? Promise.resolve({ prompt: state.cachedPrompt })
+        : api('/api/export-prompt', { method: 'POST' }),
       state.mcpSetup ? Promise.resolve({ setup: state.mcpSetup }) : api('/api/mcp-config'),
     ]);
+    // 防止并发 SSE 推送下旧请求覆盖最新抽屉内容
+    if (seq !== state.drawerRenderSeq) return;
     state.cachedPrompt = promptData.prompt || '';
     state.mcpSetup = mcpData.setup;
 
@@ -1233,6 +1243,8 @@ export function renderClientScript(): string {
     state.report = data.report;
     state.undoCount = data.undoCount;
     state.comments = data.comments || state.comments;
+    state.agentSync = data.agentSync || state.agentSync;
+    if (typeof data.prompt === 'string') state.cachedPrompt = data.prompt;
     render();
     showToast(t('toastRefreshed'));
   });
@@ -1312,12 +1324,87 @@ export function renderClientScript(): string {
     }
   });
 
+  function pulseLiveDot() {
+    const dot = document.getElementById('liveDot');
+    if (!dot) return;
+    dot.classList.remove('offline');
+    dot.classList.add('pulse');
+    setTimeout(() => dot.classList.remove('pulse'), 550);
+  }
+
+  function applyLivePayload(payload, showFeedback) {
+    const prevAddressed = new Set(
+      state.comments.filter((c) => c.status === 'addressed').map((c) => c.id),
+    );
+    const prevMetricsKey = state.report
+      ? JSON.stringify([
+          state.report.metrics.filesChanged,
+          state.report.metrics.totalAddedLines,
+          state.report.metrics.totalDeletedLines,
+          state.report.risks.length,
+        ])
+      : '';
+
+    state.report = payload.report;
+    state.undoCount = payload.undoCount;
+    if (Array.isArray(payload.comments)) {
+      state.comments = payload.comments;
+    }
+    if (payload.agentSync) {
+      state.agentSync = payload.agentSync;
+    }
+    if (typeof payload.prompt === 'string') {
+      state.cachedPrompt = payload.prompt;
+    } else {
+      state.cachedPrompt = '';
+    }
+
+    // 若当前选中的单元已被 Agent 修复并消失，自动回退到首个有效变更单元
+    const unitMap = buildUnitMap(state.report);
+    if (state.selectedUnitId && !unitMap.has(state.selectedUnitId)) {
+      const firstGroup = state.report.readingGroups.find((g) => !g.defaultCollapsed && g.unitIds.length > 0);
+      state.selectedUnitId = firstGroup ? firstGroup.unitIds[0] : null;
+    }
+
+    render();
+    pulseLiveDot();
+
+    if (!showFeedback) return;
+    const newlyAddressed = state.comments.filter(
+      (c) => c.status === 'addressed' && !prevAddressed.has(c.id),
+    ).length;
+    if (newlyAddressed > 0) {
+      showToast(t('toastAgentAddressed', { count: newlyAddressed }));
+      return;
+    }
+
+    const nextMetricsKey = JSON.stringify([
+      state.report.metrics.filesChanged,
+      state.report.metrics.totalAddedLines,
+      state.report.metrics.totalDeletedLines,
+      state.report.risks.length,
+    ]);
+    if ((payload.reason === 'watch' || payload.reason === 'poll') && nextMetricsKey !== prevMetricsKey) {
+      showToast(t('toastLiveUpdated', { risks: state.report.risks.length }));
+    }
+  }
+
+  async function syncLatestFromServer() {
+    try {
+      const data = await api('/api/report');
+      applyLivePayload(data, false);
+    } catch {
+      // 忽略瞬时断网，等待 SSE 自动重连
+    }
+  }
+
   async function boot() {
     const data = await api('/api/report');
     state.report = data.report;
     state.undoCount = data.undoCount;
     state.comments = data.comments || [];
     state.agentSync = data.agentSync || {};
+    if (typeof data.prompt === 'string') state.cachedPrompt = data.prompt;
     const firstNonNoise = state.report.readingGroups.find((g) => !g.defaultCollapsed);
     if (firstNonNoise && firstNonNoise.unitIds[0]) {
       state.selectedUnitId = firstNonNoise.unitIds[0];
@@ -1326,19 +1413,25 @@ export function renderClientScript(): string {
 
     const dot = document.getElementById('liveDot');
     const es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
-    es.onopen = () => { if (dot) dot.classList.remove('offline'); };
+    es.onopen = () => {
+      if (dot) dot.classList.remove('offline');
+      // 断线重连后立即拉一次最新快照，防止漏掉断线期间的 Agent 改动
+      if (state.hasBootedSse) {
+        void syncLatestFromServer();
+      }
+      state.hasBootedSse = true;
+    };
     es.onerror = () => { if (dot) dot.classList.add('offline'); };
     es.addEventListener('report', (ev) => {
       const payload = JSON.parse(ev.data);
-      state.report = payload.report;
-      state.undoCount = payload.undoCount;
-      if (Array.isArray(payload.comments)) {
-        state.comments = payload.comments;
+      applyLivePayload(payload, true);
+    });
+
+    // 切换回浏览器标签页时同步一次最新状态，确保零延迟
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void syncLatestFromServer();
       }
-      if (payload.agentSync) {
-        state.agentSync = payload.agentSync;
-      }
-      render();
     });
   }
 

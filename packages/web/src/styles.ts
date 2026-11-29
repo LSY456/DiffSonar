@@ -157,6 +157,11 @@ export function renderStyles(): string {
     border-radius: 50%;
     background: var(--green);
     box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  .live-dot.pulse {
+    transform: scale(1.45);
+    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0.35);
   }
   .live-dot.offline {
     background: var(--medium);

@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { type FSWatcher, watch } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import {
   analyzeRepository,
   type DiffTarget,
@@ -10,6 +12,7 @@ import {
   type ReviewReport,
   resolveRepoRoot,
   revertHunks,
+  runGit,
   TreeSitterRuntime,
 } from '@diffsonar/core';
 import { renderReviewAppHtml } from '@diffsonar/web';
@@ -22,6 +25,7 @@ import {
 import {
   type AgentSyncStatus,
   addReviewComment,
+  getSessionFilePath,
   loadReviewComments,
   loadReviewSession,
   type ReviewComment,
@@ -38,6 +42,8 @@ export interface UiServerOptions {
   registry: LanguageRegistry;
   port?: number;
   watchFiles?: boolean;
+  /** 兜底轮询间隔（毫秒），默认 1200ms，仅在存在 SSE 连接时生效 */
+  pollIntervalMs?: number;
 }
 
 export interface RunningUiServer {
@@ -48,8 +54,58 @@ export interface RunningUiServer {
   close(): Promise<void>;
 }
 
-// 忽略 .git/构建产物，但允许监听 .diffsonar/review-session.json 以便 MCP 回标后实时刷新页面
-const IGNORED_WATCH_SEGMENTS = /(^|[\\/])(\.git|node_modules|dist|coverage)([\\/]|$)/;
+// 忽略构建产物与 .git 内部日志对象，保留 .git/index 与 .diffsonar/review-session.json 监听以保证实时刷新
+const IGNORED_WATCH_SEGMENTS =
+  /(^|[\\/])(node_modules|dist|coverage|\.git[\\/](objects|logs|refs|hooks))([\\/]|$)/;
+
+type RefreshReason = 'watch' | 'poll' | 'manual' | 'action';
+
+async function getFileStatStamp(filePath: string): Promise<string> {
+  try {
+    const info = await stat(filePath);
+    return `${Math.trunc(info.mtimeMs)}:${info.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+/**
+ * 计算工作区与审查会话的轻量指纹，用于 fs.watch 漏事件时的兜底实时检测（典型耗时 <25ms）。
+ */
+async function computeWorkspaceFingerprint(
+  repoRoot: string,
+  mode: DiffTarget['mode'],
+): Promise<string> {
+  const sessionStamp = await getFileStatStamp(getSessionFilePath(repoRoot));
+  if (mode === 'range') {
+    return `session=${sessionStamp}`;
+  }
+
+  const indexStamp = await getFileStatStamp(join(repoRoot, '.git', 'index'));
+  let statusLines: string[] = [];
+  try {
+    const statusResult = await runGit(repoRoot, ['status', '--porcelain=v1', '-uall']);
+    statusLines = statusResult.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.length >= 4 && !line.slice(3).startsWith('.diffsonar/'));
+  } catch {
+    return `session=${sessionStamp}|index=${indexStamp}`;
+  }
+
+  // 对变更文件并行读取 mtime+size，确保同一文件被 Agent 连续修改也能被立刻感知
+  const fileStamps = await Promise.all(
+    statusLines.slice(0, 80).map(async (line) => {
+      const rawPath = line.slice(3).trim();
+      const targetPath = rawPath.includes(' -> ')
+        ? (rawPath.split(' -> ').pop() ?? rawPath)
+        : rawPath;
+      const stamp = await getFileStatStamp(join(repoRoot, targetPath));
+      return `${line.slice(0, 2)}:${targetPath}:${stamp}`;
+    }),
+  );
+
+  return `session=${sessionStamp}|index=${indexStamp}|${fileStamps.join('|')}`;
+}
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
@@ -129,26 +185,84 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
     runtime,
   });
 
-  const refreshReport = async (): Promise<ReviewReport> => {
-    const latestSession = await loadReviewSession(repoRoot);
-    comments = latestSession.comments;
-    agentSync = latestSession.agentSync;
-    currentReport = await analyzeRepository({
-      cwd: repoRoot,
-      target: options.target,
-      registry: options.registry,
-      runtime,
-    });
-    const eventData = `event: report\ndata: ${JSON.stringify({
+  let closed = false;
+  let lastFingerprint = await computeWorkspaceFingerprint(repoRoot, options.target.mode);
+  let refreshInFlight: Promise<ReviewReport> | null = null;
+  let queuedRefreshReason: RefreshReason | null = null;
+
+  const buildReportPayload = (reason: RefreshReason) => {
+    const pendingComments = comments.filter((c) => c.status === 'pending');
+    return {
       report: currentReport,
       undoCount: undoStack.size(),
       comments,
       agentSync,
-    })}\n\n`;
-    for (const client of sseClients) {
-      client.write(eventData);
+      prompt: formatAgentPrompt(currentReport, pendingComments),
+      reason,
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const broadcastReport = (reason: RefreshReason): void => {
+    if (sseClients.size === 0) {
+      return;
     }
-    return currentReport;
+    const eventData = `event: report\ndata: ${JSON.stringify(buildReportPayload(reason))}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(eventData);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  /**
+   * 串行合并执行分析与 SSE 推送：避免 Agent 连续改多个文件时并发分析导致旧结果覆盖新结果。
+   */
+  const refreshReport = async (reason: RefreshReason = 'manual'): Promise<ReviewReport> => {
+    if (closed) {
+      return currentReport;
+    }
+    if (refreshInFlight) {
+      queuedRefreshReason = reason;
+      return refreshInFlight;
+    }
+
+    const run = async (): Promise<ReviewReport> => {
+      const latestSession = await loadReviewSession(repoRoot);
+      if (closed) {
+        return currentReport;
+      }
+      comments = latestSession.comments;
+      agentSync = latestSession.agentSync;
+      currentReport = await analyzeRepository({
+        cwd: repoRoot,
+        target: options.target,
+        registry: options.registry,
+        runtime,
+      });
+      if (closed) {
+        return currentReport;
+      }
+      lastFingerprint = await computeWorkspaceFingerprint(repoRoot, options.target.mode);
+      broadcastReport(reason);
+      return currentReport;
+    };
+
+    refreshInFlight = run();
+    try {
+      return await refreshInFlight;
+    } finally {
+      refreshInFlight = null;
+      if (!closed && queuedRefreshReason) {
+        const nextReason = queuedRefreshReason;
+        queuedRefreshReason = null;
+        void refreshReport(nextReason).catch(() => {
+          // diffsonar-ignore: 后台重试刷新失败（如瞬时 git 锁）时不中断服务
+        });
+      }
+    }
   };
 
   let boundPort = options.port ?? 0;
@@ -197,18 +311,13 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         const latestSession = await loadReviewSession(repoRoot);
         comments = latestSession.comments;
         agentSync = latestSession.agentSync;
-        sendJson(res, 200, {
-          report: currentReport,
-          undoCount: undoStack.size(),
-          comments,
-          agentSync,
-        });
+        sendJson(res, 200, buildReportPayload('manual'));
         return;
       }
 
       if (method === 'POST' && reqUrl.pathname === '/api/refresh') {
-        const report = await refreshReport();
-        sendJson(res, 200, { report, undoCount: undoStack.size(), comments, agentSync });
+        await refreshReport('manual');
+        sendJson(res, 200, buildReportPayload('manual'));
         return;
       }
 
@@ -268,6 +377,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
           body: text,
         });
         comments = added.comments;
+        broadcastReport('action');
         sendJson(res, 201, { comment: added.comment, comments });
         return;
       }
@@ -275,6 +385,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
       if (method === 'DELETE' && reqUrl.pathname.startsWith('/api/comments/')) {
         const id = decodeURIComponent(reqUrl.pathname.slice('/api/comments/'.length));
         comments = await removeReviewComment(repoRoot, id);
+        broadcastReport('action');
         sendJson(res, 200, { comments });
         return;
       }
@@ -386,23 +497,84 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
 
   let watcher: FSWatcher | undefined;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-  if (options.watchFiles !== false && options.target.mode === 'working') {
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let pollingBusy = false;
+
+  const scheduleWatchRefresh = (): void => {
+    if (closed) {
+      return;
+    }
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+    }
+    debounceTimer = setTimeout(() => {
+      if (closed) {
+        return;
+      }
+      void refreshReport('watch').catch(() => {
+        // diffsonar-ignore: 文件变更瞬间可能遇到 git 锁或临时文件消失，等待下次轮询/事件重试
+      });
+    }, 150);
+  };
+
+  if (options.watchFiles !== false) {
+    // 1. 主通道：原生 fs.watch 毫秒级推送（所有模式均监听，range 模式仅关注 .diffsonar 会话变更）
     try {
       watcher = watch(repoRoot, { recursive: true }, (_eventType, filename) => {
-        if (filename && IGNORED_WATCH_SEGMENTS.test(filename)) {
-          return;
+        if (filename) {
+          const normalized = filename.replace(/\\/g, '/');
+          if (IGNORED_WATCH_SEGMENTS.test(normalized)) {
+            return;
+          }
+          if (normalized === '.diffsonar/agent-prompt.md') {
+            return;
+          }
+          if (options.target.mode === 'range' && !normalized.startsWith('.diffsonar/')) {
+            return;
+          }
         }
-        if (debounceTimer) {
-          clearTimeout(debounceTimer);
-        }
-        debounceTimer = setTimeout(() => {
-          void refreshReport();
-        }, 250);
+        scheduleWatchRefresh();
       });
     } catch {
-      // diffsonar-ignore: 部分 Linux 内核不支持递归 fs.watch，用户仍可通过刷新按钮更新
+      // diffsonar-ignore: 部分环境不支持递归 fs.watch，由下方轻量指纹轮询兜底
     }
+
+    // 2. 兜底通道：仅当存在浏览器 SSE 连接时按指纹轮询，防止 Windows/原子写入漏事件
+    const pollMs = Math.max(150, options.pollIntervalMs ?? 1200);
+    pollTimer = setInterval(() => {
+      if (closed || sseClients.size === 0 || pollingBusy || refreshInFlight) {
+        return;
+      }
+      pollingBusy = true;
+      void computeWorkspaceFingerprint(repoRoot, options.target.mode)
+        .then((nextFingerprint) => {
+          if (!closed && nextFingerprint !== lastFingerprint) {
+            lastFingerprint = nextFingerprint;
+            void refreshReport('poll').catch(() => {
+              // diffsonar-ignore: 兜底轮询触发分析失败时不中断服务
+            });
+          }
+        })
+        .catch(() => {
+          // diffsonar-ignore: 单次轮询失败不影响下一次检测
+        })
+        .finally(() => {
+          pollingBusy = false;
+        });
+    }, pollMs);
   }
+
+  // 3. SSE 保活心跳，防止浏览器标签页或本地代理静默断开长连接
+  heartbeatTimer = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(': keepalive\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25000);
 
   const baseUrl = `http://127.0.0.1:${boundPort}`;
   return {
@@ -411,8 +583,16 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
     baseUrl,
     url: `${baseUrl}/?token=${token}`,
     async close(): Promise<void> {
+      closed = true;
+      queuedRefreshReason = null;
       if (debounceTimer) {
         clearTimeout(debounceTimer);
+      }
+      if (pollTimer) {
+        clearInterval(pollTimer);
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
       }
       watcher?.close();
       for (const client of sseClients) {
@@ -422,6 +602,9 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
       await new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());
       });
+      if (refreshInFlight) {
+        await refreshInFlight.catch(() => {});
+      }
       runtime.dispose();
     },
   };

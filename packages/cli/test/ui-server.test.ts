@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { type ReviewReport, runGit } from '@diffsonar/core';
 import { describe, expect, it } from 'vitest';
 import { createDefaultRegistry, startUiServer } from '../src/index.js';
+import { addReviewComment, markReviewCommentAddressed } from '../src/session/store.js';
 
 describe('diffsonar ui hardened localhost server', () => {
   it('enforces Bearer token and Origin checks, supports comments, prompt export, revert and undo', async () => {
@@ -184,6 +185,119 @@ describe('diffsonar ui hardened localhost server', () => {
         );
         expect(promptFileText).toContain('<code-review-comments tool="diffsonar">');
       } finally {
+        await server.close();
+      }
+    } finally {
+      await rm(repoDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('pushes real-time SSE report updates when an Agent edits files or marks comments addressed', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-live-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      const targetFile = join(repoDir, 'app.ts');
+      await writeFile(
+        targetFile,
+        'export function greet(name: string) {\n  return name;\n}\n',
+        'utf8',
+      );
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: init']);
+
+      await writeFile(
+        targetFile,
+        'export function greet(name: string) {\n  try {\n    return name;\n  } catch (e) {}\n}\n',
+        'utf8',
+      );
+
+      const added = await addReviewComment(repoDir, {
+        filePath: 'app.ts',
+        line: 4,
+        ruleId: 'DS-ERR-001',
+        body: 'Handle error explicitly.',
+      });
+
+      const server = await startUiServer({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+        port: 0,
+        watchFiles: true,
+        pollIntervalMs: 200,
+      });
+
+      const abort = new AbortController();
+      try {
+        const sseRes = await fetch(`${server.baseUrl}/api/events?token=${server.token}`, {
+          signal: abort.signal,
+        });
+        expect(sseRes.status).toBe(200);
+        const reader = sseRes.body?.getReader();
+        expect(reader).toBeDefined();
+
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const nextEvent = async (): Promise<{
+          report: ReviewReport;
+          comments: Array<{ id: string; status: string; resolutionNote?: string }>;
+        }> => {
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            const sepIdx = buffer.indexOf('\n\n');
+            if (sepIdx !== -1) {
+              const block = buffer.slice(0, sepIdx);
+              buffer = buffer.slice(sepIdx + 2);
+              const dataLine = block.split('\n').find((line) => line.startsWith('data: '));
+              if (dataLine) {
+                return JSON.parse(dataLine.slice(6)) as {
+                  report: ReviewReport;
+                  comments: Array<{ id: string; status: string; resolutionNote?: string }>;
+                };
+              }
+              continue;
+            }
+            const chunk = await reader?.read();
+            if (!chunk || chunk.done) {
+              throw new Error('SSE stream ended unexpectedly');
+            }
+            buffer += decoder.decode(chunk.value, { stream: true });
+          }
+          throw new Error('Timed out waiting for SSE report event');
+        };
+
+        // 1. 模拟 Agent 修改源码修复 DS-ERR-001，并验证前端 SSE 无需手动刷新即收到最新报告
+        await writeFile(
+          targetFile,
+          'export function greet(name: string) {\n  try {\n    return name;\n  } catch (e) {\n    throw e;\n  }\n}\n',
+          'utf8',
+        );
+
+        let fixedEvent = await nextEvent();
+        while (fixedEvent.report.risks.some((r) => r.ruleId === 'DS-ERR-001')) {
+          fixedEvent = await nextEvent();
+        }
+        expect(fixedEvent.report.risks.some((r) => r.ruleId === 'DS-ERR-001')).toBe(false);
+
+        // 2. 模拟 Agent 调用 MCP mark_review_item_addressed 回标，验证 SSE 实时推送已处理状态
+        await markReviewCommentAddressed(repoDir, added.comment.id, 'Rethrew error in catch block');
+
+        let addressedEvent = await nextEvent();
+        while (
+          !addressedEvent.comments.some(
+            (c) => c.id === added.comment.id && c.status === 'addressed',
+          )
+        ) {
+          addressedEvent = await nextEvent();
+        }
+        const matched = addressedEvent.comments.find((c) => c.id === added.comment.id);
+        expect(matched?.status).toBe('addressed');
+        expect(matched?.resolutionNote).toBe('Rethrew error in catch block');
+      } finally {
+        abort.abort();
         await server.close();
       }
     } finally {
