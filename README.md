@@ -88,7 +88,7 @@ node packages/cli/dist/bin.js ui --cwd /path/to/your-repo
 ```
 
 <p align="center">
-  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar Local Web Workbench — Semantic Order, AI Risk Radar & Split Diff" width="100%" />
+  <img src="./docs/assets/ui-split-review.png" alt="DiffSonar Local Web Workbench — Semantic Order, AI Risk Radar & Split Diff" width="100%" />
   <br />
   <em>Local Web Workbench: Semantic Reading Order sidebar, AI Risk Radar findings with one-click AI Fix queuing, and Split side-by-side diff.</em>
 </p>
@@ -137,7 +137,7 @@ Open `diffsonar ui`, click **`Agent Prompt`** in the top-right bar, select your 
 **How to trigger the automated loop:** Queue risks (`+ Queue AI Fix`) or add inline comments (`+`) in `diffsonar ui`, then tell your agent: *"Use diffsonar MCP to fetch pending review comments and fix them."* Exposed tools: `get_diff_summary`, `get_risk_findings`, `get_pending_review_comments`, `mark_review_item_addressed`.
 
 <p align="center">
-  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — Structured XML Prompt & MCP Sync" width="100%" />
+  <img src="./docs/assets/ui-agent-drawer.png" alt="DiffSonar Agent Review Loop — Structured XML Prompt & MCP Sync" width="100%" />
   <br />
   <em>Agent Review Loop drawer: live MCP connection status, queued review comments, and structured XML prompt preview ready for Claude Code, Cursor, or Antigravity.</em>
 </p>

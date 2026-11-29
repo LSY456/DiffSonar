@@ -66,7 +66,7 @@ node packages/cli/dist/bin.js ui --cwd <目标仓库路径>
 ```
 
 <p align="center">
-  <img src="./docs/assets/ui-split-review.jpg" alt="DiffSonar 本地审查台 — 语义阅读导游、AI 风险雷达与 Split 并排对比" width="100%" />
+  <img src="./docs/assets/ui-split-review.png" alt="DiffSonar 本地审查台 — 语义阅读导游、AI 风险雷达与 Split 并排对比" width="100%" />
   <br />
   <em>本地 Web 审查台：左侧语义阅读导游、顶部 AI 风险雷达（支持一键加入待修队列）与右侧 Split 并排代码对比。</em>
 </p>
@@ -117,7 +117,7 @@ DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI
 暴露的 4 个 MCP 工具：`get_diff_summary`、`get_risk_findings`、`get_pending_review_comments`、`mark_review_item_addressed`。
 
 <p align="center">
-  <img src="./docs/assets/ui-agent-drawer.jpg" alt="DiffSonar Agent Review Loop — 结构化 XML Prompt 与 MCP 双向同步" width="100%" />
+  <img src="./docs/assets/ui-agent-drawer.png" alt="DiffSonar Agent Review Loop — 结构化 XML Prompt 与 MCP 双向同步" width="100%" />
   <br />
   <em>Agent 双向修复闭环抽屉：实时 MCP 连接状态、待处理批注队列，以及可直接同步给 Claude Code / Cursor / Antigravity 的结构化 XML Prompt 预览。</em>
 </p>
