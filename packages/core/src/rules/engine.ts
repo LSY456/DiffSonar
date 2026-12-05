@@ -33,6 +33,73 @@ export const DEFAULT_PHASE1_RULES: readonly RiskRule[] = [
   dependencyMutationRule,
 ];
 
+const IGNORE_LINE_RE = /diffsonar-ignore(?:-next-line)?\b([^\r\n]*)/i;
+const IGNORE_FILE_RE = /diffsonar-ignore-file\b([^\r\n]*)/i;
+const RULE_ID_TOKEN_RE = /\bDS-[A-Z]+-\d+\b/gi;
+
+function directiveMatchesRule(restText: string, ruleId: string): boolean {
+  const explicitIds = restText.match(RULE_ID_TOKEN_RE);
+  if (!explicitIds || explicitIds.length === 0) {
+    return true;
+  }
+  const target = ruleId.toUpperCase();
+  return explicitIds.some((id) => id.toUpperCase() === target);
+}
+
+/**
+ * 统一行内与文件级抑制解析器（全 12 条 DS-* 规则生效）：
+ * - 文件顶部 5 行内的 `diffsonar-ignore-file [DS-XXX-NNN]`
+ * - 目标行或紧邻上一行的 `diffsonar-ignore [DS-XXX-NNN]` / `diffsonar-ignore-next-line [DS-XXX-NNN]`
+ */
+export function isFindingSuppressedByComment(
+  afterContent: string | undefined,
+  lineRange: readonly [number, number],
+  ruleId: string,
+): boolean {
+  if (!afterContent) {
+    return false;
+  }
+
+  const lines = afterContent.split(/\r?\n/);
+
+  // 1. 检查文件顶部 5 行内的文件级忽略指令
+  const headerLimit = Math.min(5, lines.length);
+  for (let i = 0; i < headerLimit; i += 1) {
+    const fileMatch = IGNORE_FILE_RE.exec(lines[i] ?? '');
+    if (fileMatch && directiveMatchesRule(fileMatch[1] ?? '', ruleId)) {
+      return true;
+    }
+  }
+
+  // 2. 检查告警所在行及紧邻上一行的行内忽略指令
+  const targetLineIndex = Math.max(0, lineRange[0] - 1);
+  const candidateIndices = [targetLineIndex];
+  if (targetLineIndex > 0) {
+    candidateIndices.push(targetLineIndex - 1);
+  }
+
+  for (const idx of candidateIndices) {
+    const lineText = lines[idx];
+    if (!lineText) {
+      continue;
+    }
+    const lineMatch = IGNORE_LINE_RE.exec(lineText);
+    if (!lineMatch) {
+      continue;
+    }
+    // diffsonar-ignore-next-line 仅在上一行生效
+    const isNextLineOnly = /diffsonar-ignore-next-line\b/i.test(lineMatch[0]);
+    if (isNextLineOnly && idx === targetLineIndex) {
+      continue;
+    }
+    if (directiveMatchesRule(lineMatch[1] ?? '', ruleId)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function evaluateFileRisks(
   ctx: RiskRuleContext,
   fileDiff: FileSemanticDiff,
@@ -44,6 +111,11 @@ export function evaluateFileRisks(
   for (const rule of rules) {
     for (const finding of rule.evaluate(ctx)) {
       if (seenIds.has(finding.id)) {
+        continue;
+      }
+      if (
+        isFindingSuppressedByComment(ctx.rawFile.afterContent, finding.lineRange, finding.ruleId)
+      ) {
         continue;
       }
       seenIds.add(finding.id);
@@ -60,7 +132,10 @@ export function evaluateFileRisks(
       afterContent: ctx.rawFile.afterContent,
     });
     for (const finding of custom) {
-      if (!seenIds.has(finding.id)) {
+      if (
+        !seenIds.has(finding.id) &&
+        !isFindingSuppressedByComment(ctx.rawFile.afterContent, finding.lineRange, finding.ruleId)
+      ) {
         seenIds.add(finding.id);
         findings.push(finding);
       }

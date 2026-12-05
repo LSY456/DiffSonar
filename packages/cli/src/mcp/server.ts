@@ -50,6 +50,7 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        cwd: { type: 'string', description: '可选，指定目标 Git 仓库路径（默认使用服务启动目录）' },
         mode: {
           type: 'string',
           enum: ['working', 'staged', 'range'],
@@ -67,6 +68,14 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        cwd: { type: 'string', description: '可选，指定目标 Git 仓库路径' },
+        mode: {
+          type: 'string',
+          enum: ['working', 'staged', 'range'],
+          description: '可选，覆盖默认分析模式',
+        },
+        baseRef: { type: 'string', description: 'range 模式下的基准分支或提交' },
+        headRef: { type: 'string', description: 'range 模式下的目标分支或提交' },
         severity: {
           type: 'string',
           enum: ['critical', 'high', 'medium', 'info'],
@@ -86,6 +95,7 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        cwd: { type: 'string', description: '可选，指定目标 Git 仓库路径' },
         includeAddressed: {
           type: 'boolean',
           description: '是否一并返回已标记处理的批注，默认 false',
@@ -100,6 +110,7 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        cwd: { type: 'string', description: '可选，指定目标 Git 仓库路径' },
         commentId: {
           type: 'string',
           description: '由 get_pending_review_comments 返回的批注 ID（例如 cmt_xxxx）',
@@ -228,10 +239,13 @@ export async function handleMcpMessage(
       : {};
 
   try {
+    const effectiveCwd =
+      typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : ctx.cwd;
+
     if (toolName === 'get_diff_summary') {
       const target = resolveTargetFromArgs(ctx.target, args);
       const report = await analyzeRepository({
-        cwd: ctx.cwd,
+        cwd: effectiveCwd,
         target,
         registry: ctx.registry,
         runtime: ctx.runtime,
@@ -260,9 +274,10 @@ export async function handleMcpMessage(
     }
 
     if (toolName === 'get_risk_findings') {
+      const target = resolveTargetFromArgs(ctx.target, args);
       const report = await analyzeRepository({
-        cwd: ctx.cwd,
-        target: ctx.target,
+        cwd: effectiveCwd,
+        target,
         registry: ctx.registry,
         runtime: ctx.runtime,
       });
@@ -292,7 +307,7 @@ export async function handleMcpMessage(
     }
 
     if (toolName === 'get_pending_review_comments') {
-      const repoRoot = await resolveRepoRoot(ctx.cwd);
+      const repoRoot = await resolveRepoRoot(effectiveCwd);
       const allComments = await loadReviewComments(repoRoot);
       const includeAddressed = args.includeAddressed === true;
       const pendingCount = allComments.filter((c) => c.status === 'pending').length;
@@ -329,7 +344,7 @@ export async function handleMcpMessage(
 
       const resolutionNote =
         typeof args.resolutionNote === 'string' ? args.resolutionNote.trim() : undefined;
-      const repoRoot = await resolveRepoRoot(ctx.cwd);
+      const repoRoot = await resolveRepoRoot(effectiveCwd);
       const { updated, comments } = await markReviewCommentAddressed(
         repoRoot,
         commentId,

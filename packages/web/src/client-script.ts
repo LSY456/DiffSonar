@@ -10,12 +10,24 @@ export function renderClientScript(): string {
 (() => {
   ${renderI18nBundle()}
 
-  // 1. 提取一次性 Bearer Token 并立即从地址栏擦除，避免截屏或历史记录泄露
+  // 1. 提取一次性 Bearer Token，存入当前标签页 sessionStorage 后再从地址栏擦除，兼顾防截屏泄露与 F5 正常刷新
   const currentUrl = new URL(window.location.href);
-  const TOKEN = currentUrl.searchParams.get('token') || '';
+  const tokenStorageKey = 'diffsonar-token:' + window.location.origin;
+  let TOKEN = currentUrl.searchParams.get('token') || '';
   if (TOKEN) {
+    try {
+      window.sessionStorage.setItem(tokenStorageKey, TOKEN);
+    } catch {
+      // 隐私模式禁用 sessionStorage 时忽略，当前会话仍可正常使用
+    }
     currentUrl.searchParams.delete('token');
     window.history.replaceState({}, '', currentUrl.toString());
+  } else {
+    try {
+      TOKEN = window.sessionStorage.getItem(tokenStorageKey) || '';
+    } catch {
+      TOKEN = '';
+    }
   }
 
   // 2. 应用全局状态
@@ -25,7 +37,7 @@ export function renderClientScript(): string {
     undoCount: 0,
     comments: [],
     viewMode: 'semantic',       // 'semantic' | 'files'
-    diffLayout: 'unified',      // 'unified' | 'split'
+    diffLayout: window.localStorage.getItem('diffsonar-layout') === 'split' ? 'split' : 'unified',
     searchQuery: '',
     riskFilter: 'all',          // 'all' | 'critical' | 'high' | 'medium' | 'info'
     selectedUnitId: null,
@@ -37,7 +49,7 @@ export function renderClientScript(): string {
     cachedPrompt: '',
     pendingRevert: null,        // { filePath, hunkIds, label }
     flashLine: null,
-    mcpTab: 'vscode',           // 'vscode' | 'cursor' | 'claude'
+    mcpTab: null,               // null 表示按仓库自动探测 recommendedTab
     mcpSetup: null,
     mcpShowRawConfig: false,
     agentSync: {},
@@ -45,6 +57,13 @@ export function renderClientScript(): string {
     writingToAgent: false,
     mcpSetupExpanded: null, // null 表示按是否已连接自动折叠
     reviewedIds: new Set(),
+    dismissedRiskKeys: new Set(),
+    callerPeek: null,           // { filePath, line, symbolName, lines, loading }
+    expandedHunkContext: {},    // hunkKey -> Array<{ line, text }>
+    sidebarFilter: 'all',       // 'all' | 'unreviewed' | 'risks'
+    sidebarCollapsed: window.localStorage.getItem('diffsonar-sidebar-collapsed') === '1',
+    shortcutModalOpen: false,
+    lastFocusedEl: null,
     drawerRenderSeq: 0,
     hasBootedSse: false,
   };
@@ -59,6 +78,8 @@ export function renderClientScript(): string {
     clock: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8v3.4l2.2 1.4"/></svg>',
     link: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5l3-3"/><path d="M5.5 7.2L4.2 8.5a2.3 2.3 0 0 0 3.3 3.3l1.3-1.3M10.5 8.8l1.3-1.3a2.3 2.3 0 1 0-3.3-3.3L7.2 5.5"/></svg>',
     sliders: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.3" fill="var(--bg-surface)"/><circle cx="10.5" cy="8" r="1.3" fill="var(--bg-surface)"/><circle cx="6.5" cy="11.5" r="1.3" fill="var(--bg-surface)"/></svg>',
+    copy: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/></svg>',
+    arrowRight: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg>',
     x: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
   };
 
@@ -129,6 +150,20 @@ export function renderClientScript(): string {
     if (modalCancel) modalCancel.textContent = t('cancel');
     const modalConfirm = document.getElementById('modalConfirm');
     if (modalConfirm) modalConfirm.textContent = t('modalConfirm');
+    const skipLink = document.getElementById('skipLink');
+    if (skipLink) skipLink.textContent = t('skipToMain');
+    const sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
+    if (sidebarToggleBtn) sidebarToggleBtn.title = t('toggleSidebar');
+    const shortcutBtn = document.getElementById('shortcutBtn');
+    if (shortcutBtn) shortcutBtn.title = t('shortcutsTitle') + ' (?)';
+    const shortcutTitle = document.getElementById('shortcutModalTitle');
+    if (shortcutTitle) shortcutTitle.textContent = t('shortcutsTitle');
+    const shortcutList = document.getElementById('shortcutList');
+    if (shortcutList && Array.isArray(dict().shortcutItems)) {
+      shortcutList.innerHTML = dict().shortcutItems.map((item) =>
+        '<div class="shortcut-row"><span>' + esc(item[1]) + '</span><kbd class="kbd">' + esc(item[0]) + '</kbd></div>'
+      ).join('');
+    }
   }
 
   // 3. 主题初始化（首次跟随系统深浅色，支持手动持久化切换）
@@ -323,15 +358,95 @@ export function renderClientScript(): string {
     return 'muted';
   }
 
-  // 7. 渲染顶部指挥栏（纯排版遥测，去胶囊堆叠）
+  function riskKeyOf(risk) {
+    return risk.ruleId + ':' + risk.filePath + ':' + (risk.lineRange ? risk.lineRange[0] : 1);
+  }
+
+  function getActiveRisks() {
+    const r = state.report;
+    if (!r || !Array.isArray(r.risks)) return [];
+    return r.risks.filter((risk) => !state.dismissedRiskKeys.has(riskKeyOf(risk)));
+  }
+
+  async function persistReviewedState() {
+    try {
+      await api('/api/reviewed', {
+        method: 'POST',
+        body: JSON.stringify({ reviewedUnitIds: Array.from(state.reviewedIds) }),
+      });
+    } catch {
+      // 忽略网络抖动，本地状态已生效
+    }
+  }
+
+  function toggleUnitReviewed(uid) {
+    if (!uid) return;
+    if (state.reviewedIds.has(uid)) state.reviewedIds.delete(uid);
+    else state.reviewedIds.add(uid);
+    render();
+    void persistReviewedState();
+  }
+
+  async function switchDiffTarget(targetPayload) {
+    try {
+      const data = await api('/api/target', {
+        method: 'POST',
+        body: JSON.stringify(targetPayload),
+      });
+      state.callerPeek = null;
+      state.expandedHunkContext = {};
+      applyLivePayload(data, false);
+      showToast(t('toastRefreshed'));
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderDiffMeter(added, deleted) {
+    const total = added + deleted;
+    if (total <= 0) return '';
+    const blocks = 5;
+    const addBlocks = Math.round((added / total) * blocks);
+    const delBlocks = Math.min(blocks - addBlocks, deleted > 0 ? Math.max(1, Math.round((deleted / total) * blocks)) : 0);
+    let html = '<span class="diff-meter" aria-hidden="true">';
+    for (let i = 0; i < blocks; i++) {
+      if (i < addBlocks) html += '<i class="a"></i>';
+      else if (i < addBlocks + delBlocks) html += '<i class="d"></i>';
+      else html += '<i></i>';
+    }
+    return html + '</span>';
+  }
+
+  // 7. 渲染顶部指挥栏（含在线模式切换器、遥测条与审阅细进度线）
   function renderTopbar() {
     const r = state.report;
     if (!r) return;
     const d = dict();
     const repoName = (r.repoRoot || '').split('/').pop() || 'repo';
     document.getElementById('repoName').textContent = repoName;
-    const modeText = d.modeMap[r.target.mode] || r.target.mode;
-    document.getElementById('modeLabel').textContent = modeText + ' · ' + r.metrics.durationMs + 'ms';
+
+    const modeSelect = document.getElementById('targetModeSelect');
+    if (modeSelect) {
+      const optWorking = modeSelect.querySelector('option[value="working"]');
+      const optStaged = modeSelect.querySelector('option[value="staged"]');
+      const optLast = modeSelect.querySelector('option[value="last-commit"]');
+      if (optWorking) optWorking.textContent = d.targetWorking;
+      if (optStaged) optStaged.textContent = d.targetStaged;
+      if (optLast) optLast.textContent = d.targetLastCommit;
+      let customOpt = modeSelect.querySelector('option[value="custom-range"]');
+      if (r.target.mode === 'range' && !(r.target.baseRef === 'HEAD~1' && (!r.target.headRef || r.target.headRef === 'HEAD'))) {
+        if (!customOpt) {
+          customOpt = document.createElement('option');
+          customOpt.value = 'custom-range';
+          modeSelect.appendChild(customOpt);
+        }
+        customOpt.textContent = d.targetRangeCustom + ' (' + (r.target.baseRef || '') + '..' + (r.target.headRef || 'HEAD') + ')';
+        modeSelect.value = 'custom-range';
+      } else {
+        if (customOpt) customOpt.remove();
+        modeSelect.value = r.target.mode === 'range' ? 'last-commit' : r.target.mode;
+      }
+    }
 
     const m = r.metrics;
     const noisePct = Math.round(m.noiseReductionRatio * 100);
@@ -340,6 +455,9 @@ export function renderClientScript(): string {
       (acc, f) => acc + f.units.filter((u) => state.reviewedIds.has(u.id)).length,
       0,
     );
+    const activeRisks = getActiveRisks();
+    const counts = { critical: 0, high: 0, medium: 0, info: 0 };
+    for (const rk of activeRisks) counts[rk.severity] = (counts[rk.severity] || 0) + 1;
 
     const items = [
       '<span class="metric-item"><span class="metric-val">' + m.filesChanged + '</span> ' + esc(d.files) + '</span>',
@@ -349,23 +467,19 @@ export function renderClientScript(): string {
     if (noisePct > 0) {
       items.push('<span class="metric-item">' + esc(d.noise) + ' <span class="metric-val">' + noisePct + '%</span></span>');
     }
-    if (totalUnits > 0 && reviewedUnits > 0) {
-      items.push('<span class="metric-item">' + esc(d.reviewed) + ' <span class="metric-val">' + reviewedUnits + '/' + totalUnits + '</span></span>');
-    }
 
-    const totalRisks = m.riskCounts.critical + m.riskCounts.high + m.riskCounts.medium + m.riskCounts.info;
-    if (totalRisks === 0) {
+    if (activeRisks.length === 0) {
       items.push('<span class="metric-item"><span class="sev-dot ok"></span>' + esc(d.zeroRisks) + '</span>');
     } else {
       const sevButtons = [];
-      if (m.riskCounts.critical) {
-        sevButtons.push('<button class="metric-btn" data-jump-sev="critical"><span class="sev-dot critical"></span><span class="metric-val">' + m.riskCounts.critical + '</span> ' + esc(d.critShort) + '</button>');
+      if (counts.critical) {
+        sevButtons.push('<button class="metric-btn" data-jump-sev="critical"><span class="sev-dot critical"></span><span class="metric-val">' + counts.critical + '</span> ' + esc(d.critShort) + '</button>');
       }
-      if (m.riskCounts.high) {
-        sevButtons.push('<button class="metric-btn" data-jump-sev="high"><span class="sev-dot high"></span><span class="metric-val">' + m.riskCounts.high + '</span> ' + esc(d.highShort) + '</button>');
+      if (counts.high) {
+        sevButtons.push('<button class="metric-btn" data-jump-sev="high"><span class="sev-dot high"></span><span class="metric-val">' + counts.high + '</span> ' + esc(d.highShort) + '</button>');
       }
-      if (m.riskCounts.medium) {
-        sevButtons.push('<button class="metric-btn" data-jump-sev="medium"><span class="sev-dot medium"></span><span class="metric-val">' + m.riskCounts.medium + '</span> ' + esc(d.medShort) + '</button>');
+      if (counts.medium) {
+        sevButtons.push('<button class="metric-btn" data-jump-sev="medium"><span class="sev-dot medium"></span><span class="metric-val">' + counts.medium + '</span> ' + esc(d.medShort) + '</button>');
       }
       if (sevButtons.length > 0) {
         items.push('<span class="metric-item" style="gap:2px">' + sevButtons.join('') + '</span>');
@@ -389,9 +503,63 @@ export function renderClientScript(): string {
     const pendingCount = state.comments.filter((c) => c.status !== 'addressed').length;
     const drawerBtn = document.getElementById('drawerBtn');
     drawerBtn.innerHTML = esc(d.agentPrompt) + (pendingCount > 0 ? '<span class="btn-count">' + pendingCount + '</span>' : '');
+
+    const progressBar = document.getElementById('reviewProgressBar');
+    if (progressBar) {
+      const pct = totalUnits > 0 ? Math.round((reviewedUnits / totalUnits) * 100) : 0;
+      progressBar.style.width = pct + '%';
+    }
   }
 
   // 8. 渲染左侧语义导航栏
+  function matchesSidebarFilter(unit) {
+    if (state.sidebarFilter === 'unreviewed') return !state.reviewedIds.has(unit.id);
+    if (state.sidebarFilter === 'risks') return unit.riskIds.length > 0;
+    return true;
+  }
+
+  function applySidebarLayout() {
+    const sidebar = document.getElementById('sidebarPane');
+    const resizer = document.getElementById('sidebarResizer');
+    const toggleBtn = document.getElementById('sidebarToggleBtn');
+    if (sidebar) sidebar.classList.toggle('collapsed', state.sidebarCollapsed);
+    if (resizer) resizer.classList.toggle('collapsed', state.sidebarCollapsed);
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', state.sidebarCollapsed ? 'false' : 'true');
+  }
+
+  function restoreSidebarWidth() {
+    const raw = window.localStorage.getItem('diffsonar-sidebar-width');
+    const parsed = raw ? Number(raw) : 296;
+    const clamped = Number.isFinite(parsed) ? Math.max(220, Math.min(440, parsed)) : 296;
+    document.documentElement.style.setProperty('--sidebar-w', clamped + 'px');
+  }
+
+  function renderSidebarFilterTabs() {
+    const r = state.report;
+    const d = dict();
+    const bar = document.getElementById('sidebarFilterBar');
+    if (!bar || !r) return;
+    const allUnits = r.files.flatMap((f) => f.units);
+    const totalCount = allUnits.length;
+    const unreviewedCount = allUnits.filter((u) => !state.reviewedIds.has(u.id)).length;
+    const riskCount = allUnits.filter((u) => u.riskIds.length > 0).length;
+    const tabs = [
+      { id: 'all', label: d.filterAll, count: totalCount },
+      { id: 'unreviewed', label: d.filterUnreviewed, count: unreviewedCount },
+      { id: 'risks', label: d.filterRisks, count: riskCount },
+    ];
+    bar.innerHTML = tabs.map((item) =>
+      '<button class="sf-tab' + (state.sidebarFilter === item.id ? ' active' : '') + '" role="tab" aria-selected="' + (state.sidebarFilter === item.id ? 'true' : 'false') + '" data-sf-filter="' + item.id + '">'
+      + esc(item.label) + ' <span>' + item.count + '</span></button>'
+    ).join('');
+    bar.querySelectorAll('[data-sf-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.sidebarFilter = btn.getAttribute('data-sf-filter');
+        renderSidebar();
+      });
+    });
+  }
+
   function getVisibleUnitIds() {
     const r = state.report;
     if (!r) return [];
@@ -403,6 +571,7 @@ export function renderClientScript(): string {
       for (const uid of g.unitIds) {
         const entry = unitMap.get(uid);
         if (!entry) continue;
+        if (!matchesSidebarFilter(entry.unit)) continue;
         if (q && !entry.unit.name.toLowerCase().includes(q) && !entry.unit.filePath.toLowerCase().includes(q)) {
           continue;
         }
@@ -412,10 +581,29 @@ export function renderClientScript(): string {
     return ids;
   }
 
+  function jumpToNextUnreviewed() {
+    const r = state.report;
+    if (!r) return;
+    const allUnits = r.files.flatMap((f) => f.units);
+    if (allUnits.length === 0) return;
+    const curIdx = allUnits.findIndex((u) => u.id === state.selectedUnitId);
+    for (let offset = 1; offset <= allUnits.length; offset++) {
+      const candidate = allUnits[(Math.max(0, curIdx) + offset) % allUnits.length];
+      if (!state.reviewedIds.has(candidate.id)) {
+        state.selectedUnitId = candidate.id;
+        state.selectedFilePath = null;
+        render();
+        return;
+      }
+    }
+    showToast(t('allReviewedToast'));
+  }
+
   function renderSidebar() {
     const r = state.report;
     const d = dict();
     const list = document.getElementById('sidebarList');
+    renderSidebarFilterTabs();
     if (!r || r.files.length === 0) {
       list.innerHTML = '<div class="empty-state">' + esc(d.noSidebarChanges) + '</div>';
       return;
@@ -424,9 +612,14 @@ export function renderClientScript(): string {
     const q = state.searchQuery.toLowerCase();
 
     if (state.viewMode === 'files') {
-      const filteredFiles = r.files.filter((f) => !q || f.filePath.toLowerCase().includes(q));
+      const filteredFiles = r.files.filter((f) => {
+        if (q && !f.filePath.toLowerCase().includes(q)) return false;
+        if (state.sidebarFilter === 'risks') return f.units.some((u) => u.riskIds.length > 0);
+        if (state.sidebarFilter === 'unreviewed') return f.units.length === 0 || f.units.some((u) => !state.reviewedIds.has(u.id));
+        return true;
+      });
       if (filteredFiles.length === 0) {
-        list.innerHTML = '<div class="empty-state">' + esc(d.noMatchingFiles) + '</div>';
+        list.innerHTML = '<div class="empty-state">' + esc(q ? d.noMatchingFiles : d.emptyFilterResult) + '</div>';
         return;
       }
       list.innerHTML = filteredFiles.map((f) => {
@@ -437,7 +630,7 @@ export function renderClientScript(): string {
           + '<div class="nav-item-main"><span class="kind-glyph ' + (riskCount ? 'k-risk' : '') + '">' + (riskCount ? '!' : 'F') + '</span>'
           + '<div style="min-width:0"><div class="nav-title">' + esc(f.filePath.split('/').pop()) + '</div>'
           + '<div class="nav-sub">' + esc(f.filePath) + '</div></div></div>'
-          + '<div class="nav-right"><span class="nav-meta"><span class="metric-add">+' + f.addedLines + '</span> <span class="metric-del">-' + f.deletedLines + '</span></span></div></div>';
+          + '<div class="nav-right">' + renderDiffMeter(f.addedLines, f.deletedLines) + '<span class="nav-meta"><span class="metric-add">+' + f.addedLines + '</span> <span class="metric-del">-' + f.deletedLines + '</span></span></div></div>';
       }).join('');
       list.querySelectorAll('[data-file]').forEach((el) => {
         el.addEventListener('click', () => {
@@ -455,6 +648,7 @@ export function renderClientScript(): string {
       for (const uid of g.unitIds) {
         const entry = unitMap.get(uid);
         if (!entry) continue;
+        if (!matchesSidebarFilter(entry.unit)) continue;
         if (q && !entry.unit.name.toLowerCase().includes(q) && !entry.unit.filePath.toLowerCase().includes(q)) {
           continue;
         }
@@ -462,7 +656,7 @@ export function renderClientScript(): string {
       }
       if (matchedUnits.length === 0) return '';
 
-      const collapsed = !q && state.collapsedGroups.has(g.id);
+      const collapsed = !q && state.sidebarFilter === 'all' && state.collapsedGroups.has(g.id);
       const groupTitle = d.groupTitles[g.kind] || g.title;
       const rows = collapsed ? '' : matchedUnits.map(({ unit }) => {
         const active = state.selectedUnitId === unit.id ? ' active' : '';
@@ -485,7 +679,7 @@ export function renderClientScript(): string {
         + rows + '</div>';
     }).join('');
 
-    list.innerHTML = groupsHtml || '<div class="empty-state">' + esc(d.noMatchingSymbols) + '</div>';
+    list.innerHTML = groupsHtml || '<div class="empty-state">' + esc(q ? d.noMatchingSymbols : d.emptyFilterResult) + '</div>';
 
     list.querySelectorAll('[data-group]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -498,10 +692,7 @@ export function renderClientScript(): string {
     list.querySelectorAll('[data-toggle-review]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        const uid = btn.getAttribute('data-toggle-review');
-        if (state.reviewedIds.has(uid)) state.reviewedIds.delete(uid);
-        else state.reviewedIds.add(uid);
-        render();
+        toggleUnitReviewed(btn.getAttribute('data-toggle-review'));
       });
     });
     list.querySelectorAll('[data-unit]').forEach((el) => {
@@ -513,12 +704,37 @@ export function renderClientScript(): string {
     });
   }
 
-  function jumpToLocation(filePath, line) {
+  async function openCallerPeek(filePath, line, label) {
+    state.callerPeek = { filePath, line, label: label || filePath, lines: [], loading: true };
+    renderMain();
+    try {
+      const start = Math.max(1, line - 4);
+      const end = line + 10;
+      const data = await api('/api/file-context?path=' + encodeURIComponent(filePath) + '&start=' + start + '&end=' + end);
+      const lines = data.lines || [];
+      // 若命中的首行是 import 声明，则自动将高亮下移到片段内真实的调用行
+      let highlightLine = line;
+      const firstRow = lines.find((row) => row.line === line);
+      if (firstRow && /^\\s*(import|from)\\b/.test(firstRow.text)) {
+        const callRow = lines.find((row) => row.line > line && !/^\\s*(import|from)\\b/.test(row.text) && /\\(/.test(row.text));
+        if (callRow) highlightLine = callRow.line;
+      }
+      state.callerPeek = { filePath: data.filePath, line: highlightLine, label: label || filePath, lines, loading: false };
+      renderMain();
+    } catch (err) {
+      state.callerPeek = null;
+      renderMain();
+      showToast(err.message);
+    }
+  }
+
+  function jumpToLocation(filePath, line, label) {
     const r = state.report;
     if (!r) return;
     const file = r.files.find((f) => f.filePath === filePath);
     if (!file) {
-      showToast(t('toastNotInDiff', { file: filePath }));
+      // 文件不在本次 Diff 中（例如 Blast Radius 未更新的下游调用方）：直接只读预览该调用方代码！
+      void openCallerPeek(filePath, line, label);
       return;
     }
     let matchedUnit = null;
@@ -628,6 +844,27 @@ export function renderClientScript(): string {
         + '</div>';
     }
 
+    let peekHtml = '';
+    if (!collapsed && state.callerPeek) {
+      const pk = state.callerPeek;
+      const rowsHtml = pk.loading
+        ? '<div class="empty-state" style="padding:18px">Loading...</div>'
+        : '<table class="peek-table"><tbody>' + pk.lines.map((row) =>
+            '<tr class="peek-tr' + (row.line === pk.line ? ' hi' : '') + '">'
+            + '<td class="ln" style="width:48px">' + row.line + '</td>'
+            + '<td class="code">' + highlightCode(row.text, pk.filePath.endsWith('.py') ? 'python' : 'typescript') + '</td></tr>'
+          ).join('') + '</tbody></table>';
+      peekHtml = '<div class="caller-peek">'
+        + '<div class="caller-peek-hdr">'
+        + '<div class="panel-hdr-left"><span class="status-label s-risk"><span class="sev-dot critical"></span>' + esc(d.callerPeekTitle) + '</span>'
+        + '<span class="crumb-path">' + esc(pk.filePath) + ':' + pk.line + '</span></div>'
+        + '<div style="display:flex;gap:6px;align-items:center">'
+        + '<button class="btn btn-sm btn-sonar" id="btnQueueCallerPeek">' + esc(d.callerPeekQueue) + '</button>'
+        + '<button class="btn btn-sm btn-ghost btn-icon" id="btnCloseCallerPeek">' + ICONS.x + '</button>'
+        + '</div></div>'
+        + rowsHtml + '</div>';
+    }
+
     return '<div class="panel">'
       + '<div class="panel-hdr">'
       + '<div class="panel-hdr-left"><span class="panel-title">' + esc(d.blastTitle) + '</span>'
@@ -637,10 +874,52 @@ export function renderClientScript(): string {
           : '<span class="status-label s-ok"><span class="sev-dot ok"></span>' + esc(d.blastAllSynced) + '</span>')
       + '</div>'
       + '<button class="btn btn-sm btn-ghost" data-toggle-panel="blast">' + esc(collapsed ? d.expand : d.collapse) + '</button>'
-      + '</div>' + bodyHtml + '</div>';
+      + '</div>' + bodyHtml + peekHtml + '</div>';
   }
 
-  // 10. 渲染行内评论线程与内联输入框
+  // 10. 渲染行内风险卡片与行内评论线程
+  function buildFileLineRiskMap(filePath) {
+    const map = new Map();
+    for (const risk of getActiveRisks()) {
+      if (risk.filePath !== filePath) continue;
+      const ln = risk.lineRange && risk.lineRange[0] ? risk.lineRange[0] : 1;
+      const arr = map.get(ln) || [];
+      arr.push(risk);
+      map.set(ln, arr);
+    }
+    return map;
+  }
+
+  function renderInlineRiskRow(fileLineRisks, line, colSpan) {
+    const risks = fileLineRisks.get(line);
+    if (!risks || risks.length === 0) return '';
+    const d = dict();
+    const queuedKeys = new Set(state.comments.map((c) => c.ruleId + ':' + c.filePath + ':' + c.line));
+    const canInlineIgnore = state.report && state.report.target.mode === 'working';
+    const cards = risks.map((risk) => {
+      const key = riskKeyOf(risk);
+      const isQueued = queuedKeys.has(key);
+      return '<div class="inline-risk-card sev-' + esc(risk.severity) + '">'
+        + '<div style="min-width:0">'
+        + '<div class="risk-meta">'
+        + '<span class="sev-dot ' + esc(risk.severity) + '"></span>'
+        + '<span class="risk-sev-text ' + esc(risk.severity) + '">' + esc(localizeSeverity(risk.severity)) + '</span>'
+        + '<span class="risk-rule-id">' + esc(risk.ruleId) + '</span>'
+        + '<span class="risk-heading">' + esc(localizeRiskHeading(risk)) + '</span>'
+        + '</div>'
+        + '<div class="risk-summary">' + esc(risk.summary) + '</div>'
+        + '</div>'
+        + '<div class="risk-actions">'
+        + '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="session">' + esc(d.dismissRisk) + '</button>'
+        + (canInlineIgnore ? '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="inline">' + esc(d.writeIgnore) + '</button>' : '')
+        + '<button class="btn btn-sm ' + (isQueued ? '' : 'btn-sonar') + '" data-queue-risk="' + esc(risk.id) + '" ' + (isQueued ? 'disabled' : '') + '>'
+        + (isQueued ? ICONS.checkSm + ' ' : '') + esc(isQueued ? d.queued : d.queueFix) + '</button>'
+        + '</div>'
+        + '</div>';
+    }).join('');
+    return '<tr class="inline-risk-row"><td colspan="' + colSpan + '">' + cards + '</td></tr>';
+  }
+
   function renderInlineCommentRow(filePath, line, colSpan) {
     const d = dict();
     const lineComments = state.comments.filter((c) => c.filePath === filePath && c.line === line);
@@ -680,6 +959,25 @@ export function renderClientScript(): string {
   function renderHunkBlock(file, hunk) {
     const d = dict();
     const { raw, paired } = parseHunkRows(hunk);
+    const fileLineRisks = buildFileLineRiskMap(file.filePath);
+    const lineRiskDot = (ln) => {
+      const list = ln ? fileLineRisks.get(ln) : null;
+      if (!list || list.length === 0) return '';
+      return '<span class="ln-risk-dot ' + esc(list[0].severity) + '" title="' + esc(d.inlineRiskLabel) + '"></span>';
+    };
+    const hunkKey = file.filePath + ':' + hunk.id;
+    const extraAbove = state.expandedHunkContext[hunkKey] || [];
+    const expandCount = Math.min(15, Math.max(0, hunk.newStart - 1));
+    const canExpandAbove = expandCount > 0 && extraAbove.length === 0;
+    const expandBtn = canExpandAbove
+      ? '<button class="btn btn-sm btn-ghost" data-expand-hunk="' + esc(hunkKey) + '" data-expand-file="' + esc(file.filePath) + '" data-expand-end="' + (hunk.newStart - 1) + '">' + esc(t('expandAbove', { count: expandCount })) + '</button>'
+      : '';
+    const extraRowsUnified = extraAbove.map((item) =>
+      '<tr class="diff-tr ctx-extra"><td class="ln">' + item.line + '</td><td class="ln">' + item.line + '</td><td class="act"></td><td class="code"><span style="color:var(--text-muted);user-select:none">  </span>' + highlightCode(item.text, file.language) + '</td></tr>'
+    ).join('');
+    const extraRowsSplit = extraAbove.map((item) =>
+      '<tr class="diff-tr ctx-extra"><td class="ln">' + item.line + '</td><td class="code">' + highlightCode(item.text, file.language) + '</td><td class="ln">' + item.line + '</td><td class="code">' + highlightCode(item.text, file.language) + '</td></tr>'
+    ).join('');
     const revertBtn = state.report.target.mode === 'working'
       ? '<button class="btn btn-sm btn-danger" data-revert-file="' + esc(file.filePath) + '" data-revert-hunks="' + esc(hunk.id) + '" data-revert-label="' + esc(file.filePath) + '">' + esc(d.revertHunk) + '</button>'
       : '';
@@ -687,6 +985,7 @@ export function renderClientScript(): string {
     let tableHtml = '';
 
     if (state.diffLayout === 'split') {
+      const renderedRiskLines = new Set();
       const rows = paired.map((pair) => {
         const l = pair.left;
         const r = pair.right;
@@ -703,19 +1002,24 @@ export function renderClientScript(): string {
         const lCls = l ? (l.type === 'del' ? 'diff-td-del' : '') : 'diff-td-empty';
         const rCls = r ? (r.type === 'add' ? 'diff-td-add' : '') : 'diff-td-empty';
         const targetLine = (r && r.newLine) || (l && l.oldLine) || 1;
+        const newLineNum = r && r.newLine ? r.newLine : null;
         const flashCls = state.flashLine && state.flashLine.filePath === file.filePath && state.flashLine.line === targetLine ? ' flash' : '';
+        const riskRowHtml = newLineNum && !renderedRiskLines.has(newLineNum) ? renderInlineRiskRow(fileLineRisks, newLineNum, 4) : '';
+        if (newLineNum) renderedRiskLines.add(newLineNum);
 
         return '<tr class="diff-tr' + flashCls + '" data-diff-line="' + targetLine + '">'
           + '<td class="ln ' + lCls + '">' + (l && l.oldLine ? l.oldLine : '') + '</td>'
           + '<td class="code ' + lCls + '">' + leftHtml + '</td>'
-          + '<td class="ln ' + rCls + '">' + (r && r.newLine ? r.newLine : '') + '</td>'
+          + '<td class="ln ' + rCls + '">' + lineRiskDot(newLineNum) + (newLineNum || '') + '</td>'
           + '<td class="code ' + rCls + '"><button class="line-add-btn" style="margin-right:6px" data-open-composer="' + esc(file.filePath) + '" data-line="' + targetLine + '">+</button>' + rightHtml + '</td>'
           + '</tr>'
-          + renderInlineCommentRow(file.filePath, targetLine, 4);
+          + riskRowHtml
+          + (newLineNum ? renderInlineCommentRow(file.filePath, newLineNum, 4) : '');
       }).join('');
 
-      tableHtml = '<table class="diff-table split"><colgroup><col class="col-ln"/><col class="col-code"/><col class="col-ln"/><col class="col-code"/></colgroup><tbody>' + rows + '</tbody></table>';
+      tableHtml = '<table class="diff-table split"><colgroup><col class="col-ln"/><col class="col-code"/><col class="col-ln"/><col class="col-code"/></colgroup><tbody>' + extraRowsSplit + rows + '</tbody></table>';
     } else {
+      const renderedRiskLines = new Set();
       const rows = [];
       for (let i = 0; i < raw.length; i++) {
         const cur = raw[i];
@@ -728,6 +1032,8 @@ export function renderClientScript(): string {
           codeHtml = intra.oldHtml;
           const delLine = cur.oldLine || 1;
           const addLine = next.newLine || 1;
+          const addRiskHtml = !renderedRiskLines.has(addLine) ? renderInlineRiskRow(fileLineRisks, addLine, 4) : '';
+          renderedRiskLines.add(addLine);
           rows.push(
             '<tr class="diff-tr del" data-diff-line="' + delLine + '">'
             + '<td class="ln">' + delLine + '</td><td class="ln"></td>'
@@ -736,9 +1042,10 @@ export function renderClientScript(): string {
           );
           rows.push(
             '<tr class="diff-tr add" data-diff-line="' + addLine + '">'
-            + '<td class="ln"></td><td class="ln">' + addLine + '</td>'
+            + '<td class="ln"></td><td class="ln">' + lineRiskDot(addLine) + addLine + '</td>'
             + '<td class="act"><button class="line-add-btn" data-open-composer="' + esc(file.filePath) + '" data-line="' + addLine + '">+</button></td>'
             + '<td class="code"><span style="color:var(--green-text);user-select:none">+ </span>' + intra.newHtml + '</td></tr>'
+            + addRiskHtml
             + renderInlineCommentRow(file.filePath, addLine, 4)
           );
           skipNext = true;
@@ -753,48 +1060,110 @@ export function renderClientScript(): string {
           : cur.type === 'del' ? '<span style="color:var(--critical-text);user-select:none">- </span>'
           : '<span style="color:var(--text-muted);user-select:none">  </span>';
         const targetLine = cur.newLine || cur.oldLine || 1;
+        const newLineNum = cur.newLine || null;
         const flashCls = state.flashLine && state.flashLine.filePath === file.filePath && state.flashLine.line === targetLine ? ' flash' : '';
+        const riskRowHtml = newLineNum && !renderedRiskLines.has(newLineNum) ? renderInlineRiskRow(fileLineRisks, newLineNum, 4) : '';
+        if (newLineNum) renderedRiskLines.add(newLineNum);
 
         rows.push(
           '<tr class="diff-tr ' + cur.type + flashCls + '" data-diff-line="' + targetLine + '">'
           + '<td class="ln">' + (cur.oldLine || '') + '</td>'
-          + '<td class="ln">' + (cur.newLine || '') + '</td>'
+          + '<td class="ln">' + lineRiskDot(newLineNum) + (newLineNum || '') + '</td>'
           + '<td class="act"><button class="line-add-btn" data-open-composer="' + esc(file.filePath) + '" data-line="' + targetLine + '">+</button></td>'
           + '<td class="code">' + prefix + codeHtml + '</td></tr>'
-          + renderInlineCommentRow(file.filePath, targetLine, 4)
+          + riskRowHtml
+          + (newLineNum ? renderInlineCommentRow(file.filePath, newLineNum, 4) : '')
         );
       }
 
-      tableHtml = '<table class="diff-table unified"><colgroup><col class="col-ln"/><col class="col-ln"/><col class="col-act"/><col/></colgroup><tbody>' + rows.join('') + '</tbody></table>';
+      tableHtml = '<table class="diff-table unified"><colgroup><col class="col-ln"/><col class="col-ln"/><col class="col-act"/><col/></colgroup><tbody>' + extraRowsUnified + rows.join('') + '</tbody></table>';
     }
 
-    return '<div class="hunk-bar"><span>' + esc(hunk.header) + '</span>' + revertBtn + '</div>'
+    return '<div class="hunk-bar"><div class="hunk-bar-left"><span>' + esc(hunk.header) + '</span>' + expandBtn + '</div>' + revertBtn + '</div>'
       + '<div class="diff-wrap">' + tableHtml + '</div>';
   }
 
-  // 12. 渲染主工作区
+  // 12. 渲染主工作区（声纳体检总览条 + AI 风险雷达 + Blast Radius + Diff）
+  function renderVerdictStrip(r, activeRisks) {
+    const d = dict();
+    const m = r.metrics;
+    const critHigh = activeRisks.filter((x) => x.severity === 'critical' || x.severity === 'high');
+    const stateCls = critHigh.length > 0 ? 'state-critical' : activeRisks.length > 0 ? 'state-high' : '';
+    const iconHtml = critHigh.length > 0 ? ICONS.alert : activeRisks.length > 0 ? ICONS.clock : ICONS.check;
+    const title = critHigh.length > 0
+      ? t('verdictCritTitle', { count: critHigh.length })
+      : activeRisks.length > 0
+        ? t('verdictWarnTitle', { count: activeRisks.length })
+        : d.verdictPassTitle;
+    const sub = t('verdictSub', {
+      files: m.filesChanged,
+      add: m.totalAddedLines,
+      del: m.totalDeletedLines,
+      noise: Math.round(m.noiseReductionRatio * 100),
+      ms: m.durationMs,
+    });
+
+    const totalUnits = r.files.reduce((acc, f) => acc + f.units.length, 0);
+    const reviewedUnits = r.files.reduce(
+      (acc, f) => acc + f.units.filter((u) => state.reviewedIds.has(u.id)).length,
+      0,
+    );
+    const circ = 2 * Math.PI * 11;
+    const ratio = totalUnits > 0 ? reviewedUnits / totalUnits : 1;
+    const dashOffset = Math.round((1 - ratio) * circ * 10) / 10;
+
+    const ringHtml = totalUnits > 0
+      ? '<div class="ring-wrap"><svg class="ring-svg" viewBox="0 0 28 28"><circle class="ring-bg" cx="14" cy="14" r="11"/><circle class="ring-fg" cx="14" cy="14" r="11" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + dashOffset + '"/></svg>'
+        + '<span>' + esc(d.reviewed) + ' ' + reviewedUnits + '/' + totalUnits + '</span></div>'
+      : '';
+
+    const batchBtn = critHigh.length > 0
+      ? '<button class="btn btn-sm btn-sonar" id="btnQueueAllHigh">' + esc(d.queueAllHigh) + ' (' + critHigh.length + ')</button>'
+      : '';
+
+    return '<div class="verdict-strip ' + stateCls + '">'
+      + '<div class="verdict-left">'
+      + '<div class="verdict-beacon">' + iconHtml + '</div>'
+      + '<div style="min-width:0"><div class="verdict-title">' + esc(title) + '</div>'
+      + '<div class="verdict-sub">' + esc(sub) + '</div></div></div>'
+      + '<div class="verdict-right">' + ringHtml + batchBtn + '</div></div>';
+  }
+
   function renderMain() {
     const r = state.report;
     const d = dict();
     const main = document.getElementById('mainPane');
     if (!r || r.files.length === 0) {
-      main.innerHTML = '<div class="main-inner"><div class="panel"><div class="empty-state"><h3>' + esc(d.noChangesTitle) + '</h3><div>' + esc(d.noChangesDesc) + '</div></div></div></div>';
+      main.innerHTML = '<div class="main-inner"><div class="panel"><div class="empty-state"><h3>' + esc(d.noChangesTitle) + '</h3><div>' + esc(d.noChangesDesc) + '</div>'
+        + '<div class="empty-actions">'
+        + '<button class="btn btn-sonar" id="btnEmptyLastCommit">' + esc(d.emptyTryLastCommit) + '</button>'
+        + '<button class="btn" id="btnEmptyStaged">' + esc(d.emptyTryStaged) + '</button>'
+        + '</div></div></div></div>';
+      const b1 = document.getElementById('btnEmptyLastCommit');
+      if (b1) b1.addEventListener('click', () => void switchDiffTarget({ mode: 'range', baseRef: 'HEAD~1', headRef: 'HEAD' }));
+      const b2 = document.getElementById('btnEmptyStaged');
+      if (b2) b2.addEventListener('click', () => void switchDiffTarget({ mode: 'staged' }));
       return;
     }
 
-    const blocks = [];
+    const activeRisks = getActiveRisks();
+    const blocks = [renderVerdictStrip(r, activeRisks)];
 
     // A. AI 风险雷达面板
-    if (r.risks.length > 0) {
+    if (activeRisks.length > 0) {
       const collapsed = state.collapsedPanels.has('risks');
       const filteredRisks = state.riskFilter === 'all'
-        ? r.risks
-        : r.risks.filter((x) => x.severity === state.riskFilter);
+        ? activeRisks
+        : activeRisks.filter((x) => x.severity === state.riskFilter);
       const queuedRuleLocations = new Set(state.comments.map((c) => c.ruleId + ':' + c.filePath + ':' + c.line));
+      const canInlineIgnore = r.target.mode === 'working';
+
+      const counts = { critical: 0, high: 0, medium: 0, info: 0 };
+      for (const rk of activeRisks) counts[rk.severity] = (counts[rk.severity] || 0) + 1;
 
       const tabs = ['all', 'critical', 'high', 'medium', 'info'].map((sev) => {
         const active = state.riskFilter === sev ? ' active' : '';
-        const count = sev === 'all' ? r.risks.length : r.metrics.riskCounts[sev];
+        const count = sev === 'all' ? activeRisks.length : counts[sev];
         if (sev !== 'all' && !count) return '';
         const label = sev === 'all' ? d.all : localizeSeverity(sev);
         return '<button class="filter-tab' + active + '" data-risk-filter="' + sev + '">' + esc(label) + ' ' + count + '</button>';
@@ -806,10 +1175,10 @@ export function renderClientScript(): string {
           const callers = (risk.evidence && risk.evidence.affectedCallers) || [];
           const callerHtml = callers.length > 0
             ? '<div class="caller-list">' + callers.slice(0, 6).map((c) =>
-                '<span class="status-label ' + (c.updatedInDiff ? 's-ok' : 's-risk') + '"><span class="sev-dot ' + (c.updatedInDiff ? 'ok' : 'critical') + '"></span>' + esc(c.filePath) + ':' + c.line + ' ' + esc(c.updatedInDiff ? d.synced : d.stale) + '</span>'
+                '<button class="caller-link status-label ' + (c.updatedInDiff ? 's-ok' : 's-risk') + '" data-jump-file="' + esc(c.filePath) + '" data-jump-line="' + c.line + '"><span class="sev-dot ' + (c.updatedInDiff ? 'ok' : 'critical') + '"></span>' + esc(c.filePath) + ':' + c.line + ' ' + esc(c.updatedInDiff ? d.synced : d.stale) + '</button>'
               ).join('') + '</div>'
             : '';
-          const key = risk.ruleId + ':' + risk.filePath + ':' + risk.lineRange[0];
+          const key = riskKeyOf(risk);
           const isQueued = queuedRuleLocations.has(key);
 
           return '<div class="risk-row">'
@@ -824,8 +1193,12 @@ export function renderClientScript(): string {
             + '<div class="risk-summary">' + esc(risk.summary) + '</div>'
             + callerHtml
             + '</div>'
-            + '<button class="btn btn-sm" data-queue-risk="' + esc(risk.id) + '" ' + (isQueued ? 'disabled' : '') + '>'
+            + '<div class="risk-actions">'
+            + '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="session">' + esc(d.dismissRisk) + '</button>'
+            + (canInlineIgnore ? '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="inline">' + esc(d.writeIgnore) + '</button>' : '')
+            + '<button class="btn btn-sm ' + (isQueued ? '' : 'btn-sonar') + '" data-queue-risk="' + esc(risk.id) + '" ' + (isQueued ? 'disabled' : '') + '>'
             + (isQueued ? ICONS.checkSm + ' ' : '') + esc(isQueued ? d.queued : d.queueFix) + '</button>'
+            + '</div>'
             + '</div>';
         }).join('');
       }
@@ -876,6 +1249,11 @@ export function renderClientScript(): string {
     }
 
     const isReviewedNow = activeUnitId ? state.reviewedIds.has(activeUnitId) : false;
+    const copyPathBtn = '<button class="btn btn-sm btn-ghost btn-icon" id="btnCopyFilePath" data-copy-path="' + esc(targetFile.filePath) + '" title="' + esc(d.copyPath) + '" aria-label="' + esc(d.copyPath) + '">' + ICONS.copy + '</button>';
+    const hasUnreviewed = r.files.some((f) => f.units.some((u) => !state.reviewedIds.has(u.id)));
+    const nextUnreviewedBtn = hasUnreviewed
+      ? '<button class="btn btn-sm btn-ghost" id="btnNextUnreviewed" title="' + esc(d.nextUnreviewed) + ' (n)">' + esc(d.nextUnreviewed) + ' ' + ICONS.arrowRight + '</button>'
+      : '';
     const reviewToggleBtn = activeUnitId
       ? '<button class="btn btn-sm ' + (isReviewedNow ? 'btn-primary' : '') + '" id="btnToggleReviewed">' + ICONS.checkSm + ' ' + esc(isReviewedNow ? d.reviewed : d.markReviewed) + '</button>'
       : '';
@@ -895,9 +1273,9 @@ export function renderClientScript(): string {
 
     blocks.push(
       '<div class="panel">'
-      + '<div class="panel-hdr">'
-      + '<div class="panel-hdr-left">' + titleHtml + '</div>'
-      + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' + reviewToggleBtn + layoutToggle + revertUnitBtn + '</div>'
+      + '<div class="panel-hdr sticky-hdr">'
+      + '<div class="panel-hdr-left">' + titleHtml + copyPathBtn + '</div>'
+      + '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' + nextUnreviewedBtn + reviewToggleBtn + layoutToggle + revertUnitBtn + '</div>'
       + '</div>'
       + hunksHtml + '</div>'
     );
@@ -969,16 +1347,110 @@ export function renderClientScript(): string {
 
     const btnUnified = document.getElementById('btnUnified');
     const btnSplit = document.getElementById('btnSplit');
-    if (btnUnified) btnUnified.addEventListener('click', () => { state.diffLayout = 'unified'; renderMain(); });
-    if (btnSplit) btnSplit.addEventListener('click', () => { state.diffLayout = 'split'; renderMain(); });
-    const btnReviewed = document.getElementById('btnToggleReviewed');
-    if (btnReviewed && state.selectedUnitId) {
-      btnReviewed.addEventListener('click', () => {
-        if (state.reviewedIds.has(state.selectedUnitId)) state.reviewedIds.delete(state.selectedUnitId);
-        else state.reviewedIds.add(state.selectedUnitId);
-        render();
+    if (btnUnified) btnUnified.addEventListener('click', () => { state.diffLayout = 'unified'; window.localStorage.setItem('diffsonar-layout', 'unified'); renderMain(); });
+    if (btnSplit) btnSplit.addEventListener('click', () => { state.diffLayout = 'split'; window.localStorage.setItem('diffsonar-layout', 'split'); renderMain(); });
+    const btnCopyPath = document.getElementById('btnCopyFilePath');
+    if (btnCopyPath) {
+      btnCopyPath.addEventListener('click', async () => {
+        const p = btnCopyPath.getAttribute('data-copy-path') || '';
+        await navigator.clipboard.writeText(p);
+        showToast(t('toastPathCopied', { path: p }));
       });
     }
+    const btnNextUnrev = document.getElementById('btnNextUnreviewed');
+    if (btnNextUnrev) {
+      btnNextUnrev.addEventListener('click', () => jumpToNextUnreviewed());
+    }
+    const btnReviewed = document.getElementById('btnToggleReviewed');
+    if (btnReviewed && state.selectedUnitId) {
+      btnReviewed.addEventListener('click', () => toggleUnitReviewed(state.selectedUnitId));
+    }
+
+    const btnQueueAllHigh = document.getElementById('btnQueueAllHigh');
+    if (btnQueueAllHigh) {
+      btnQueueAllHigh.addEventListener('click', async () => {
+        const existingKeys = new Set(state.comments.map((c) => c.ruleId + ':' + c.filePath + ':' + c.line));
+        const targets = getActiveRisks().filter((rk) => (rk.severity === 'critical' || rk.severity === 'high') && !existingKeys.has(riskKeyOf(rk)));
+        for (const rk of targets) {
+          const data = await api('/api/comments', {
+            method: 'POST',
+            body: JSON.stringify({
+              filePath: rk.filePath,
+              line: rk.lineRange[0],
+              symbolName: rk.symbolName,
+              ruleId: rk.ruleId,
+              body: rk.suggestedFixPrompt,
+            }),
+          });
+          state.comments = data.comments;
+        }
+        render();
+        showToast(t('toastQueued', { rule: targets.length + ' high risk(s)' }));
+      });
+    }
+
+    const btnClosePeek = document.getElementById('btnCloseCallerPeek');
+    if (btnClosePeek) {
+      btnClosePeek.addEventListener('click', () => { state.callerPeek = null; renderMain(); });
+    }
+    const btnQueuePeek = document.getElementById('btnQueueCallerPeek');
+    if (btnQueuePeek && state.callerPeek) {
+      btnQueuePeek.addEventListener('click', async () => {
+        const pk = state.callerPeek;
+        const data = await api('/api/comments', {
+          method: 'POST',
+          body: JSON.stringify({
+            filePath: pk.filePath,
+            line: pk.line,
+            ruleId: 'DS-API-001',
+            body: '同步更新下游调用方 ' + pk.filePath + ':' + pk.line + ' 以匹配新的导出签名。',
+          }),
+        });
+        state.comments = data.comments;
+        render();
+        showToast(t('toastQueued', { rule: pk.filePath + ':' + pk.line }));
+      });
+    }
+
+    main.querySelectorAll('[data-dismiss-risk]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const risk = r.risks.find((x) => x.id === btn.getAttribute('data-dismiss-risk'));
+        if (!risk) return;
+        const mode = btn.getAttribute('data-dismiss-mode') || 'session';
+        try {
+          const data = await api('/api/dismiss-risk', {
+            method: 'POST',
+            body: JSON.stringify({
+              mode,
+              riskKey: riskKeyOf(risk),
+              filePath: risk.filePath,
+              line: risk.lineRange[0],
+              ruleId: risk.ruleId,
+            }),
+          });
+          applyLivePayload(data, false);
+          showToast(mode === 'inline' ? t('toastIgnoreWritten') : t('toastDismissed'));
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    main.querySelectorAll('[data-expand-hunk]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.getAttribute('data-expand-hunk');
+        const fp = btn.getAttribute('data-expand-file');
+        const endLine = Number(btn.getAttribute('data-expand-end') || '1');
+        const startLine = Math.max(1, endLine - 14);
+        try {
+          const data = await api('/api/file-context?path=' + encodeURIComponent(fp) + '&start=' + startLine + '&end=' + endLine);
+          state.expandedHunkContext[key] = data.lines || [];
+          renderMain();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
 
     main.querySelectorAll('[data-queue-risk]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1083,7 +1555,13 @@ export function renderClientScript(): string {
     const backdrop = document.getElementById('drawerBackdrop');
     drawer.classList.toggle('open', state.drawerOpen);
     backdrop.classList.toggle('open', state.drawerOpen);
-    if (!state.drawerOpen) return;
+    drawer.setAttribute('aria-hidden', state.drawerOpen ? 'false' : 'true');
+    if (state.drawerOpen) {
+      drawer.removeAttribute('inert');
+    } else {
+      drawer.setAttribute('inert', '');
+      return;
+    }
 
     const seq = ++state.drawerRenderSeq;
     const [promptData, mcpData] = await Promise.all([
@@ -1098,6 +1576,9 @@ export function renderClientScript(): string {
     state.mcpSetup = mcpData.setup;
 
     const setup = state.mcpSetup;
+    if (!state.mcpTab) {
+      state.mcpTab = (setup && setup.recommendedTab) || 'vscode';
+    }
     const tab = state.mcpTab;
     let targetId = 'vscode-project';
     let snippet = setup.vscodeJson;
@@ -1228,12 +1709,28 @@ export function renderClientScript(): string {
             + '</div><button class="btn btn-sm btn-ghost btn-icon" data-drawer-del="' + esc(c.id) + '">' + ICONS.x + '</button></div>';
         }).join('');
 
+    const hasAddressed = state.comments.some((c) => c.status === 'addressed');
+    const clearAddressedBtn = hasAddressed
+      ? '<button class="btn btn-sm btn-ghost" id="btnClearAddressed">' + esc(d.clearAddressed) + '</button>'
+      : '';
     const body = document.getElementById('drawerBody');
     body.innerHTML =
       mcpSectionHtml
-      + '<div class="drawer-section"><div class="drawer-section-hdr"><span class="drawer-section-title">' + esc(d.queuedComments) + '</span><span class="nav-group-count">' + state.comments.length + '</span></div>' + listHtml + '</div>'
+      + '<div class="drawer-section"><div class="drawer-section-hdr"><div style="display:flex;align-items:center;gap:8px"><span class="drawer-section-title">' + esc(d.queuedComments) + '</span><span class="nav-group-count">' + state.comments.length + '</span></div>' + clearAddressedBtn + '</div>' + listHtml + '</div>'
       + '<div class="drawer-section"><div class="drawer-section-hdr"><span class="drawer-section-title">' + esc(d.promptPreview) + '</span></div>'
       + '<div class="prompt-preview">' + esc(state.cachedPrompt) + '</div></div>';
+
+    const clearAddrBtn = document.getElementById('btnClearAddressed');
+    if (clearAddrBtn) {
+      clearAddrBtn.addEventListener('click', async () => {
+        const addressed = state.comments.filter((c) => c.status === 'addressed');
+        for (const item of addressed) {
+          const data = await api('/api/comments/' + encodeURIComponent(item.id), { method: 'DELETE' });
+          state.comments = data.comments;
+        }
+        render();
+      });
+    }
 
     const toggleSetupBtn = document.getElementById('toggleSetupSectionBtn');
     if (toggleSetupBtn) {
@@ -1305,6 +1802,7 @@ export function renderClientScript(): string {
 
   function render() {
     applyStaticLocale();
+    applySidebarLayout();
     renderTopbar();
     renderSidebar();
     renderMain();
@@ -1313,7 +1811,87 @@ export function renderClientScript(): string {
     }
   }
 
-  // 14. 全局事件绑定与快捷键
+  function setShortcutModal(open) {
+    state.shortcutModalOpen = open;
+    const modal = document.getElementById('shortcutModal');
+    if (!modal) return;
+    if (open) {
+      state.lastFocusedEl = document.activeElement;
+      modal.classList.add('open');
+      const closeBtn = document.getElementById('shortcutCloseBtn');
+      if (closeBtn) closeBtn.focus();
+    } else {
+      modal.classList.remove('open');
+      if (state.lastFocusedEl && typeof state.lastFocusedEl.focus === 'function') {
+        state.lastFocusedEl.focus();
+        state.lastFocusedEl = null;
+      }
+    }
+  }
+
+  const modeSelectEl = document.getElementById('targetModeSelect');
+  if (modeSelectEl) {
+    modeSelectEl.addEventListener('change', () => {
+      const val = modeSelectEl.value;
+      if (val === 'working') void switchDiffTarget({ mode: 'working' });
+      else if (val === 'staged') void switchDiffTarget({ mode: 'staged' });
+      else if (val === 'last-commit') void switchDiffTarget({ mode: 'range', baseRef: 'HEAD~1', headRef: 'HEAD' });
+    });
+  }
+
+  // 14. 全局事件绑定、侧边栏拖拽与完整键盘流
+  restoreSidebarWidth();
+  applySidebarLayout();
+
+  const sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
+  if (sidebarToggleBtn) {
+    sidebarToggleBtn.addEventListener('click', () => {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      window.localStorage.setItem('diffsonar-sidebar-collapsed', state.sidebarCollapsed ? '1' : '0');
+      applySidebarLayout();
+    });
+  }
+
+  const sidebarResizer = document.getElementById('sidebarResizer');
+  if (sidebarResizer) {
+    sidebarResizer.addEventListener('pointerdown', (ev) => {
+      if (state.sidebarCollapsed) return;
+      ev.preventDefault();
+      sidebarResizer.classList.add('dragging');
+      const onMove = (moveEv) => {
+        const clamped = Math.max(220, Math.min(440, moveEv.clientX));
+        document.documentElement.style.setProperty('--sidebar-w', clamped + 'px');
+      };
+      const onUp = (upEv) => {
+        sidebarResizer.classList.remove('dragging');
+        const clamped = Math.max(220, Math.min(440, upEv.clientX));
+        window.localStorage.setItem('diffsonar-sidebar-width', String(clamped));
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+    sidebarResizer.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+      ev.preventDefault();
+      const cur = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w'), 10) || 296;
+      const next = Math.max(220, Math.min(440, cur + (ev.key === 'ArrowRight' ? 16 : -16)));
+      document.documentElement.style.setProperty('--sidebar-w', next + 'px');
+      window.localStorage.setItem('diffsonar-sidebar-width', String(next));
+    });
+  }
+
+  const shortcutBtn = document.getElementById('shortcutBtn');
+  if (shortcutBtn) shortcutBtn.addEventListener('click', () => setShortcutModal(true));
+  const shortcutCloseBtn = document.getElementById('shortcutCloseBtn');
+  if (shortcutCloseBtn) shortcutCloseBtn.addEventListener('click', () => setShortcutModal(false));
+  const shortcutModal = document.getElementById('shortcutModal');
+  if (shortcutModal) {
+    shortcutModal.addEventListener('click', (ev) => {
+      if (ev.target === shortcutModal) setShortcutModal(false);
+    });
+  }
   document.getElementById('langToggle').addEventListener('click', () => {
     state.lang = state.lang === 'zh' ? 'en' : 'zh';
     window.localStorage.setItem('diffsonar-lang', state.lang);
@@ -1336,14 +1914,18 @@ export function renderClientScript(): string {
   document.getElementById('tabSemantic').addEventListener('click', () => {
     state.viewMode = 'semantic';
     document.getElementById('tabSemantic').classList.add('active');
+    document.getElementById('tabSemantic').setAttribute('aria-selected', 'true');
     document.getElementById('tabFiles').classList.remove('active');
+    document.getElementById('tabFiles').setAttribute('aria-selected', 'false');
     renderSidebar();
   });
 
   document.getElementById('tabFiles').addEventListener('click', () => {
     state.viewMode = 'files';
     document.getElementById('tabFiles').classList.add('active');
+    document.getElementById('tabFiles').setAttribute('aria-selected', 'true');
     document.getElementById('tabSemantic').classList.remove('active');
+    document.getElementById('tabSemantic').setAttribute('aria-selected', 'false');
     renderSidebar();
   });
 
@@ -1416,6 +1998,7 @@ export function renderClientScript(): string {
     const tag = (ev.target && ev.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA';
     if (ev.key === 'Escape') {
+      if (state.shortcutModalOpen) { setShortcutModal(false); return; }
       if (state.drawerOpen) { state.drawerOpen = false; void renderDrawer(); }
       if (state.pendingRevert) { state.pendingRevert = null; document.getElementById('confirmModal').classList.remove('open'); }
       if (state.openComposer) { state.openComposer = null; renderMain(); }
@@ -1424,11 +2007,26 @@ export function renderClientScript(): string {
     if (typing) return;
     if (ev.key === '/') {
       ev.preventDefault();
+      if (state.sidebarCollapsed) {
+        state.sidebarCollapsed = false;
+        applySidebarLayout();
+      }
       document.getElementById('searchInput').focus();
+    } else if (ev.key === '?') {
+      ev.preventDefault();
+      setShortcutModal(!state.shortcutModalOpen);
+    } else if (ev.key === '[') {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      window.localStorage.setItem('diffsonar-sidebar-collapsed', state.sidebarCollapsed ? '1' : '0');
+      applySidebarLayout();
+    } else if (ev.key === 's') {
+      state.diffLayout = state.diffLayout === 'split' ? 'unified' : 'split';
+      window.localStorage.setItem('diffsonar-layout', state.diffLayout);
+      renderMain();
+    } else if (ev.key === 'n') {
+      jumpToNextUnreviewed();
     } else if (ev.key === 'x' && state.selectedUnitId) {
-      if (state.reviewedIds.has(state.selectedUnitId)) state.reviewedIds.delete(state.selectedUnitId);
-      else state.reviewedIds.add(state.selectedUnitId);
-      render();
+      toggleUnitReviewed(state.selectedUnitId);
     } else if (ev.key === 'd') {
       state.drawerOpen = !state.drawerOpen;
       void renderDrawer();
@@ -1475,6 +2073,12 @@ export function renderClientScript(): string {
     }
     if (payload.agentSync) {
       state.agentSync = payload.agentSync;
+    }
+    if (Array.isArray(payload.reviewedUnitIds)) {
+      state.reviewedIds = new Set(payload.reviewedUnitIds);
+    }
+    if (Array.isArray(payload.dismissedRiskKeys)) {
+      state.dismissedRiskKeys = new Set(payload.dismissedRiskKeys);
     }
     if (typeof payload.prompt === 'string') {
       state.cachedPrompt = payload.prompt;
@@ -1527,6 +2131,8 @@ export function renderClientScript(): string {
     state.undoCount = data.undoCount;
     state.comments = data.comments || [];
     state.agentSync = data.agentSync || {};
+    if (Array.isArray(data.reviewedUnitIds)) state.reviewedIds = new Set(data.reviewedUnitIds);
+    if (Array.isArray(data.dismissedRiskKeys)) state.dismissedRiskKeys = new Set(data.dismissedRiskKeys);
     if (typeof data.prompt === 'string') state.cachedPrompt = data.prompt;
     const firstNonNoise = state.report.readingGroups.find((g) => !g.defaultCollapsed);
     if (firstNonNoise && firstNonNoise.unitIds[0]) {

@@ -184,6 +184,53 @@ describe('diffsonar ui hardened localhost server', () => {
           'utf8',
         );
         expect(promptFileText).toContain('<code-review-comments tool="diffsonar">');
+
+        // 9. v0.5 endpoints: file-context, reviewed persistence, target switch, dismiss-risk (session & inline)
+        const ctxRes = await fetch(`${server.baseUrl}/api/file-context?path=app.ts&start=1&end=5`, {
+          headers: { Authorization: `Bearer ${server.token}` },
+        });
+        expect(ctxRes.status).toBe(200);
+        const ctxData = (await ctxRes.json()) as { lines: Array<{ line: number; text: string }> };
+        expect(ctxData.lines.length).toBeGreaterThan(0);
+
+        const revRes = await fetch(`${server.baseUrl}/api/reviewed`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ reviewedUnitIds: ['unit_demo_1'] }),
+        });
+        expect(revRes.status).toBe(200);
+
+        const targetRes = await fetch(`${server.baseUrl}/api/target`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ mode: 'working' }),
+        });
+        expect(targetRes.status).toBe(200);
+        const targetData = (await targetRes.json()) as { reviewedUnitIds: string[] };
+        expect(targetData.reviewedUnitIds).toContain('unit_demo_1');
+
+        const dismissRes = await fetch(`${server.baseUrl}/api/dismiss-risk`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            mode: 'inline',
+            filePath: 'app.ts',
+            line: 1,
+            ruleId: 'DS-TYPE-002',
+          }),
+        });
+        expect(dismissRes.status).toBe(200);
+        const afterIgnoreDisk = await readFile(targetFile, 'utf8');
+        expect(afterIgnoreDisk).toContain('diffsonar-ignore-next-line DS-TYPE-002');
       } finally {
         await server.close();
       }

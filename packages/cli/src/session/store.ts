@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 /**
@@ -35,6 +35,8 @@ export interface AgentSyncStatus {
 export interface ReviewSessionData {
   comments: ReviewComment[];
   agentSync: AgentSyncStatus;
+  reviewedUnitIds: string[];
+  dismissedRiskKeys: string[];
 }
 
 interface ReviewSessionFile {
@@ -42,6 +44,8 @@ interface ReviewSessionFile {
   updatedAt: string;
   comments: ReviewComment[];
   agentSync?: AgentSyncStatus;
+  reviewedUnitIds?: string[];
+  dismissedRiskKeys?: string[];
 }
 
 export function getSessionFilePath(repoRoot: string): string {
@@ -64,7 +68,7 @@ export async function loadReviewSession(repoRoot: string): Promise<ReviewSession
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
-      return { comments: [], agentSync: {} };
+      return { comments: [], agentSync: {}, reviewedUnitIds: [], dismissedRiskKeys: [] };
     }
     throw error;
   }
@@ -78,9 +82,15 @@ export async function loadReviewSession(repoRoot: string): Promise<ReviewSession
     }));
     const agentSync: AgentSyncStatus =
       parsed.agentSync && typeof parsed.agentSync === 'object' ? parsed.agentSync : {};
-    return { comments, agentSync };
+    const reviewedUnitIds = Array.isArray(parsed.reviewedUnitIds)
+      ? parsed.reviewedUnitIds.filter((x): x is string => typeof x === 'string')
+      : [];
+    const dismissedRiskKeys = Array.isArray(parsed.dismissedRiskKeys)
+      ? parsed.dismissedRiskKeys.filter((x): x is string => typeof x === 'string')
+      : [];
+    return { comments, agentSync, reviewedUnitIds, dismissedRiskKeys };
   } catch {
-    return { comments: [], agentSync: {} };
+    return { comments: [], agentSync: {}, reviewedUnitIds: [], dismissedRiskKeys: [] };
   }
 }
 
@@ -101,13 +111,18 @@ async function writeSessionFile(repoRoot: string, session: ReviewSessionData): P
     updatedAt: new Date().toISOString(),
     comments: [...session.comments],
     agentSync: { ...session.agentSync },
+    reviewedUnitIds: [...new Set(session.reviewedUnitIds)],
+    dismissedRiskKeys: [...new Set(session.dismissedRiskKeys)],
   };
 
-  await writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  // 先写临时文件再原子 rename，避免 UI Server 与 MCP 进程并发写导致 JSON 截断
+  const tmpPath = `${filePath}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  await rename(tmpPath, filePath);
 }
 
 /**
- * 将最新审查批注列表持久化到 .diffsonar/review-session.json（保留已有回执状态）。
+ * 将最新审查批注列表持久化到 .diffsonar/review-session.json（保留已有回执与审阅状态）。
  */
 export async function saveReviewComments(
   repoRoot: string,
@@ -115,8 +130,8 @@ export async function saveReviewComments(
 ): Promise<void> {
   const current = await loadReviewSession(repoRoot);
   await writeSessionFile(repoRoot, {
+    ...current,
     comments: [...comments],
-    agentSync: current.agentSync,
   });
 }
 
@@ -133,10 +148,39 @@ export async function updateAgentSyncStatus(
     ...patch,
   };
   await writeSessionFile(repoRoot, {
-    comments: current.comments,
+    ...current,
     agentSync: nextSync,
   });
   return nextSync;
+}
+
+/**
+ * 持久化已审阅的语义单元 ID 集合。
+ */
+export async function saveReviewedUnitIds(
+  repoRoot: string,
+  reviewedUnitIds: readonly string[],
+): Promise<string[]> {
+  const current = await loadReviewSession(repoRoot);
+  const deduped = [...new Set(reviewedUnitIds)];
+  await writeSessionFile(repoRoot, {
+    ...current,
+    reviewedUnitIds: deduped,
+  });
+  return deduped;
+}
+
+/**
+ * 将某条风险键（ruleId:filePath:line）标记为本次会话已忽略（误报消音）。
+ */
+export async function addDismissedRiskKey(repoRoot: string, riskKey: string): Promise<string[]> {
+  const current = await loadReviewSession(repoRoot);
+  const next = [...new Set([...current.dismissedRiskKeys, riskKey])];
+  await writeSessionFile(repoRoot, {
+    ...current,
+    dismissedRiskKeys: next,
+  });
+  return next;
 }
 
 /**
@@ -190,7 +234,7 @@ export async function removeReviewComment(
 ): Promise<ReviewComment[]> {
   const session = await loadReviewSession(repoRoot);
   const next = session.comments.filter((item) => item.id !== commentId);
-  await writeSessionFile(repoRoot, { comments: next, agentSync: session.agentSync });
+  await writeSessionFile(repoRoot, { ...session, comments: next });
   return next;
 }
 

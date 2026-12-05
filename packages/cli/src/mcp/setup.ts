@@ -22,6 +22,8 @@ export interface McpSetupInfo {
   claudeCodeCmd: string;
   /** VS Code .vscode/mcp.json 格式（servers 字段） */
   vscodeJson: string;
+  /** 自动探测推荐的 IDE 标签页 */
+  recommendedTab: 'vscode' | 'cursor' | 'claude';
   /** 当前仓库内各项目级 MCP 配置文件是否已包含 diffsonar */
   installedTargets: Record<McpInstallTarget, boolean>;
 }
@@ -124,12 +126,20 @@ export async function buildMcpSetupInfo(repoRoot: string): Promise<McpSetupInfo>
     checkTargetInstalled(repoRoot, 'vscode-project'),
   ]);
 
+  let recommendedTab: 'vscode' | 'cursor' | 'claude' = 'vscode';
+  if (cursorProject && !vscodeProject) {
+    recommendedTab = 'cursor';
+  } else if (projectMcp && !vscodeProject && !cursorProject) {
+    recommendedTab = 'claude';
+  }
+
   return {
     binPath,
     repoRoot: normalizedRoot,
     genericJson,
     claudeCodeCmd,
     vscodeJson,
+    recommendedTab,
     installedTargets: {
       'project-mcp': projectMcp,
       'cursor-project': cursorProject,
