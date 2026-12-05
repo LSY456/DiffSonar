@@ -3,6 +3,8 @@ import {
   type DiffSonarConfig,
   isPathIgnoredByConfig,
   loadDiffSonarConfig,
+  matchesGlobPattern,
+  resolveEffectiveRuleSetting,
 } from './config/loader.js';
 import {
   type BlastRadiusGraph,
@@ -19,7 +21,12 @@ import { extractHunkLineStats } from './git/diff-parser.js';
 import { type ParsedDocument, TreeSitterRuntime } from './parser/tree-sitter.js';
 import type { LanguageRegistry } from './plugin/types.js';
 import { evaluateCrossFileContractRules } from './rules/contract-rules.js';
-import { DEFAULT_PHASE1_RULES, evaluateFileRisks, sortRiskFindings } from './rules/engine.js';
+import {
+  DEFAULT_PHASE1_RULES,
+  evaluateFileRisks,
+  isFindingSuppressedByComment,
+  sortRiskFindings,
+} from './rules/engine.js';
 import { createFinding, type RiskRule } from './rules/types.js';
 import { buildSemanticFileDiff } from './semantic/differ.js';
 import { buildReadingOrder } from './semantic/reading-order.js';
@@ -56,9 +63,11 @@ export interface AnalyzeRepositoryOptions {
 function applyRuleOverrides(
   risks: readonly RiskFinding[],
   files: readonly FileSemanticDiff[],
-  ruleOverrides: Record<string, 'off' | RiskSeverity> | undefined,
+  config: DiffSonarConfig,
 ): RiskFinding[] {
-  if (!ruleOverrides || Object.keys(ruleOverrides).length === 0) {
+  const hasGlobal = Boolean(config.rules && Object.keys(config.rules).length > 0);
+  const hasOverrides = Boolean(config.overrides && config.overrides.length > 0);
+  if (!hasGlobal && !hasOverrides) {
     return [...risks];
   }
 
@@ -66,7 +75,7 @@ function applyRuleOverrides(
   const removedIds = new Set<string>();
 
   for (const risk of risks) {
-    const override = ruleOverrides[risk.ruleId];
+    const override = resolveEffectiveRuleSetting(risk.filePath, risk.ruleId, config);
     if (override === 'off') {
       removedIds.add(risk.id);
       continue;
@@ -104,6 +113,7 @@ export async function analyzeRawDiffs(options: AnalyzeRawDiffsOptions): Promise<
 
   const files: FileSemanticDiff[] = [];
   const allRisks: RiskFinding[] = [];
+  const afterContentByFile = new Map<string, string>();
   let blastRadius: BlastRadiusGraph = { nodes: [], edges: [], truncated: false };
 
   try {
@@ -149,24 +159,36 @@ export async function analyzeRawDiffs(options: AnalyzeRawDiffsOptions): Promise<
           rules,
         );
 
+        if (rawFile.afterContent !== undefined) {
+          afterContentByFile.set(rawFile.filePath, rawFile.afterContent);
+        }
+
         // 追加配置中用户自定义的敏感边界路径检查（DS-SEC-002）
         if (config.sensitivePaths && config.sensitivePaths.length > 0) {
           const normalizedPath = rawFile.filePath.replace(/\\/g, '/');
           for (const customPath of config.sensitivePaths) {
             const pattern = customPath.replace(/\\/g, '/').trim();
-            if (pattern && normalizedPath.includes(pattern)) {
+            if (pattern && matchesGlobPattern(normalizedPath, pattern)) {
               const firstLine = Math.max(1, rawFile.hunks[0]?.newStart ?? 1);
-              const customRisk = createFinding({
-                ruleId: 'DS-SEC-002',
-                severity: 'medium',
-                category: 'security',
-                title: `命中自定义敏感边界路径 (${pattern})`,
-                summary: `文件 "${normalizedPath}" 命中 .diffsonarrc.json 中配置的敏感路径 "${pattern}"。`,
-                filePath: rawFile.filePath,
-                lineRange: [firstLine, firstLine],
-                suggestedFixPrompt: `确认对自定义敏感路径文件 ${normalizedPath} 的修改符合预期。`,
-              });
-              fileRisks.push(customRisk);
+              if (
+                !isFindingSuppressedByComment(
+                  rawFile.afterContent,
+                  [firstLine, firstLine],
+                  'DS-SEC-002',
+                )
+              ) {
+                const customRisk = createFinding({
+                  ruleId: 'DS-SEC-002',
+                  severity: 'medium',
+                  category: 'security',
+                  title: `命中自定义敏感边界路径 (${pattern})`,
+                  summary: `文件 "${normalizedPath}" 命中 .diffsonarrc.json 中配置的敏感路径 "${pattern}"。`,
+                  filePath: rawFile.filePath,
+                  lineRange: [firstLine, firstLine],
+                  suggestedFixPrompt: `确认对自定义敏感路径文件 ${normalizedPath} 的修改符合预期。`,
+                });
+                fileRisks.push(customRisk);
+              }
               break;
             }
           }
@@ -198,6 +220,13 @@ export async function analyzeRawDiffs(options: AnalyzeRawDiffsOptions): Promise<
         files,
         blastResult.callersBySymbolKey,
         options.registry,
+      ).filter(
+        (risk) =>
+          !isFindingSuppressedByComment(
+            afterContentByFile.get(risk.filePath),
+            risk.lineRange,
+            risk.ruleId,
+          ),
       );
       allRisks.push(...crossFileRisks);
     }
@@ -208,7 +237,7 @@ export async function analyzeRawDiffs(options: AnalyzeRawDiffsOptions): Promise<
   }
 
   // 3. 应用 .diffsonarrc.json 规则覆写并生成最终阅读顺序
-  const effectiveRisks = applyRuleOverrides(allRisks, files, config.rules);
+  const effectiveRisks = applyRuleOverrides(allRisks, files, config);
   const sortedRisks = sortRiskFindings(effectiveRisks);
   const readingGroups = buildReadingOrder(files, sortedRisks, options.registry);
 

@@ -27,6 +27,8 @@ export function formatHelpText(): string {
     'Local-first deterministic semantic code review & AI risk radar.',
     '',
     'Usage:',
+    '  diffsonar                   Launch local review UI in current repo (interactive TTY)',
+    '  diffsonar --demo            Launch interactive demo sandbox in 5 seconds',
     '  diffsonar check [options]   Analyze current diff and print risk report',
     '  diffsonar ui [options]      Launch local interactive review UI (127.0.0.1)',
     '  diffsonar mcp [options]     Start local MCP server over stdio (Agent feedback loop)',
@@ -63,9 +65,19 @@ export async function runCli(
   cwd = process.cwd(),
 ): Promise<number> {
   const [command, ...rest] = argv;
-  if (!command || command === '-h' || command === '--help') {
+  if (command === '-h' || command === '--help') {
     io.stdout(`${formatHelpText()}\n`);
     return 0;
+  }
+  if (!command) {
+    if (io === DEFAULT_IO && process.stdout.isTTY) {
+      return await runUiCommand([], createDefaultRegistry(), io, cwd);
+    }
+    io.stdout(`${formatHelpText()}\n`);
+    return 0;
+  }
+  if (command === '--demo') {
+    return await runUiCommand(['--demo', ...rest], createDefaultRegistry(), io, cwd);
   }
   if (command === '-v' || command === '--version') {
     io.stdout(`${CLI_VERSION}\n`);

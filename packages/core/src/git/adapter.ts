@@ -95,33 +95,66 @@ async function listUntrackedFiles(repoRoot: string): Promise<string[]> {
   }
 }
 
+const GIT_EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+async function refExists(repoRoot: string, ref: string): Promise<boolean> {
+  try {
+    await runGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function collectRawDiffs(
   repoRoot: string,
   target: DiffTarget,
 ): Promise<RawFileDiff[]> {
   const headExists = await hasHeadCommit(repoRoot);
   let diffStdout = '';
+  let effectiveRangeBase = target.baseRef ?? 'HEAD~1';
 
   if (target.mode === 'staged') {
     const args = ['diff', '--cached', '--unified=3', '--no-color', '-M'];
     diffStdout = (await runGit(repoRoot, args)).stdout;
   } else if (target.mode === 'range') {
-    const baseRef = target.baseRef ?? 'HEAD~1';
     const headRef = target.headRef ?? 'HEAD';
-    const rangeSpec = `${baseRef}...${headRef}`;
-    try {
-      diffStdout = (await runGit(repoRoot, ['diff', '--unified=3', '--no-color', '-M', rangeSpec]))
-        .stdout;
-    } catch {
+    // 单提交仓库（例如刚初始化的仓库或 --demo 沙盒）不存在 HEAD~1，自动回退到空树对比首个提交
+    if (effectiveRangeBase === 'HEAD~1' && !(await refExists(repoRoot, 'HEAD~1'))) {
+      if (!headExists) {
+        return [];
+      }
+      effectiveRangeBase = GIT_EMPTY_TREE_SHA;
+    }
+
+    if (effectiveRangeBase === GIT_EMPTY_TREE_SHA) {
       diffStdout = (
         await runGit(repoRoot, [
           'diff',
           '--unified=3',
           '--no-color',
           '-M',
-          `${baseRef}..${headRef}`,
+          effectiveRangeBase,
+          headRef,
         ])
       ).stdout;
+    } else {
+      const rangeSpec = `${effectiveRangeBase}...${headRef}`;
+      try {
+        diffStdout = (
+          await runGit(repoRoot, ['diff', '--unified=3', '--no-color', '-M', rangeSpec])
+        ).stdout;
+      } catch {
+        diffStdout = (
+          await runGit(repoRoot, [
+            'diff',
+            '--unified=3',
+            '--no-color',
+            '-M',
+            `${effectiveRangeBase}..${headRef}`,
+          ])
+        ).stdout;
+      }
     }
   } else {
     // Working mode: compare working tree against HEAD (or index if repo has no commits yet)
@@ -150,10 +183,9 @@ export async function collectRawDiffs(
           file.afterContent = await readGitObject(repoRoot, `:${file.filePath}`);
         }
       } else if (target.mode === 'range') {
-        const baseRef = target.baseRef ?? 'HEAD~1';
         const headRef = target.headRef ?? 'HEAD';
-        if (file.status !== 'added') {
-          file.beforeContent = await readGitObject(repoRoot, `${baseRef}:${oldPath}`);
+        if (file.status !== 'added' && effectiveRangeBase !== GIT_EMPTY_TREE_SHA) {
+          file.beforeContent = await readGitObject(repoRoot, `${effectiveRangeBase}:${oldPath}`);
         }
         if (file.status !== 'deleted') {
           file.afterContent = await readGitObject(repoRoot, `${headRef}:${file.filePath}`);

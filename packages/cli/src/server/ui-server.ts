@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { type FSWatcher, watch } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import {
   analyzeRepository,
+  assertInsideRepo,
   type DiffTarget,
   type LanguageRegistry,
   RevertUndoStack,
@@ -24,12 +25,14 @@ import {
 } from '../mcp/setup.js';
 import {
   type AgentSyncStatus,
+  addDismissedRiskKey,
   addReviewComment,
   getSessionFilePath,
   loadReviewComments,
   loadReviewSession,
   type ReviewComment,
   removeReviewComment,
+  saveReviewedUnitIds,
   updateAgentSyncStatus,
   writeAgentPromptFile,
 } from '../session/store.js';
@@ -174,19 +177,22 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
   const runtime = new TreeSitterRuntime();
   const undoStack = new RevertUndoStack();
   const initialSession = await loadReviewSession(repoRoot);
+  let activeTarget: DiffTarget = { ...options.target };
   let comments: ReviewComment[] = initialSession.comments;
   let agentSync: AgentSyncStatus = initialSession.agentSync;
+  let reviewedUnitIds: string[] = initialSession.reviewedUnitIds;
+  let dismissedRiskKeys: string[] = initialSession.dismissedRiskKeys;
   const sseClients = new Set<ServerResponse>();
 
   let currentReport = await analyzeRepository({
     cwd: repoRoot,
-    target: options.target,
+    target: activeTarget,
     registry: options.registry,
     runtime,
   });
 
   let closed = false;
-  let lastFingerprint = await computeWorkspaceFingerprint(repoRoot, options.target.mode);
+  let lastFingerprint = await computeWorkspaceFingerprint(repoRoot, activeTarget.mode);
   let refreshInFlight: Promise<ReviewReport> | null = null;
   let queuedRefreshReason: RefreshReason | null = null;
 
@@ -197,6 +203,8 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
       undoCount: undoStack.size(),
       comments,
       agentSync,
+      reviewedUnitIds,
+      dismissedRiskKeys,
       prompt: formatAgentPrompt(currentReport, pendingComments),
       reason,
       updatedAt: new Date().toISOString(),
@@ -236,16 +244,18 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
       }
       comments = latestSession.comments;
       agentSync = latestSession.agentSync;
+      reviewedUnitIds = latestSession.reviewedUnitIds;
+      dismissedRiskKeys = latestSession.dismissedRiskKeys;
       currentReport = await analyzeRepository({
         cwd: repoRoot,
-        target: options.target,
+        target: activeTarget,
         registry: options.registry,
         runtime,
       });
       if (closed) {
         return currentReport;
       }
-      lastFingerprint = await computeWorkspaceFingerprint(repoRoot, options.target.mode);
+      lastFingerprint = await computeWorkspaceFingerprint(repoRoot, activeTarget.mode);
       broadcastReport(reason);
       return currentReport;
     };
@@ -311,6 +321,8 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         const latestSession = await loadReviewSession(repoRoot);
         comments = latestSession.comments;
         agentSync = latestSession.agentSync;
+        reviewedUnitIds = latestSession.reviewedUnitIds;
+        dismissedRiskKeys = latestSession.dismissedRiskKeys;
         sendJson(res, 200, buildReportPayload('manual'));
         return;
       }
@@ -321,8 +333,118 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         return;
       }
 
+      // 在线切换对比模式或提交区间（无需重启 CLI）
+      if (method === 'POST' && reqUrl.pathname === '/api/target') {
+        const body = await readJsonBody(req);
+        const mode = body.mode;
+        if (mode !== 'working' && mode !== 'staged' && mode !== 'range') {
+          sendJson(res, 400, { error: 'Invalid mode (expected: working | staged | range).' });
+          return;
+        }
+        const nextTarget: DiffTarget = {
+          mode,
+          baseRef:
+            typeof body.baseRef === 'string' && body.baseRef.trim()
+              ? body.baseRef.trim()
+              : undefined,
+          headRef:
+            typeof body.headRef === 'string' && body.headRef.trim()
+              ? body.headRef.trim()
+              : undefined,
+        };
+        activeTarget = nextTarget;
+        await refreshReport('action');
+        sendJson(res, 200, buildReportPayload('action'));
+        return;
+      }
+
+      // 只读拉取仓库内任意文件指定行范围源码（支撑 Hunk 展开上下文 + Blast Radius 调用方预览）
+      if (method === 'GET' && reqUrl.pathname === '/api/file-context') {
+        const relPath = reqUrl.searchParams.get('path') ?? '';
+        const rawStart = Number.parseInt(reqUrl.searchParams.get('start') ?? '1', 10);
+        const rawEnd = Number.parseInt(reqUrl.searchParams.get('end') ?? '20', 10);
+        if (!relPath.trim()) {
+          sendJson(res, 400, { error: 'path query parameter is required.' });
+          return;
+        }
+        const fullPath = assertInsideRepo(repoRoot, relPath);
+        const content = await readFile(fullPath, 'utf8');
+        const allLines = content.split(/\r?\n/);
+        const totalLines = allLines.length;
+        const startLine = Math.max(1, Math.min(totalLines, Number.isNaN(rawStart) ? 1 : rawStart));
+        const endLine = Math.max(
+          startLine,
+          Math.min(totalLines, startLine + 149, Number.isNaN(rawEnd) ? startLine + 20 : rawEnd),
+        );
+        const lines: Array<{ line: number; text: string }> = [];
+        for (let ln = startLine; ln <= endLine; ln += 1) {
+          lines.push({ line: ln, text: allLines[ln - 1] ?? '' });
+        }
+        sendJson(res, 200, {
+          filePath: relPath.replace(/\\/g, '/'),
+          totalLines,
+          startLine,
+          endLine,
+          lines,
+        });
+        return;
+      }
+
+      // 误报一键处置：支持本次会话消音（session）或安全写入行内 diffsonar-ignore-next-line 注释（inline）
+      if (method === 'POST' && reqUrl.pathname === '/api/dismiss-risk') {
+        const body = await readJsonBody(req);
+        const mode = body.mode === 'inline' ? 'inline' : 'session';
+        const riskKey = typeof body.riskKey === 'string' ? body.riskKey.trim() : '';
+
+        if (mode === 'inline') {
+          const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
+          const line = typeof body.line === 'number' ? body.line : 1;
+          const ruleId = typeof body.ruleId === 'string' ? body.ruleId.trim() : '';
+          if (!filePath || !ruleId) {
+            sendJson(res, 400, { error: 'filePath and ruleId are required for inline ignore.' });
+            return;
+          }
+          const fullPath = assertInsideRepo(repoRoot, filePath);
+          const rawContent = await readFile(fullPath, 'utf8');
+          const eol = rawContent.includes('\r\n') ? '\r\n' : '\n';
+          const lines = rawContent.split(/\r?\n/);
+          const insertIdx = Math.max(0, Math.min(lines.length, line - 1));
+          const targetLineText = lines[insertIdx] ?? '';
+          const indentMatch = /^([ \t]*)/.exec(targetLineText);
+          const indent = indentMatch?.[1] ?? '';
+          const commentPrefix = filePath.endsWith('.py') ? '#' : '//';
+          const ignoreLine = `${indent}${commentPrefix} diffsonar-ignore-next-line ${ruleId}`;
+          lines.splice(insertIdx, 0, ignoreLine);
+          await writeFile(fullPath, lines.join(eol), 'utf8');
+          await refreshReport('action');
+          sendJson(res, 200, buildReportPayload('action'));
+          return;
+        }
+
+        if (!riskKey) {
+          sendJson(res, 400, { error: 'riskKey is required.' });
+          return;
+        }
+        dismissedRiskKeys = await addDismissedRiskKey(repoRoot, riskKey);
+        broadcastReport('action');
+        sendJson(res, 200, buildReportPayload('action'));
+        return;
+      }
+
+      // 持久化已审阅单元列表
+      if (method === 'POST' && reqUrl.pathname === '/api/reviewed') {
+        const body = await readJsonBody(req);
+        const ids = Array.isArray(body.reviewedUnitIds)
+          ? body.reviewedUnitIds.filter((id): id is string => typeof id === 'string')
+          : [];
+        reviewedUnitIds = await saveReviewedUnitIds(repoRoot, ids);
+        broadcastReport('action');
+        sendJson(res, 200, { reviewedUnitIds });
+        return;
+      }
+
       if (method === 'POST' && reqUrl.pathname === '/api/revert') {
-        if (options.target.mode !== 'working') {
+        if (activeTarget.mode !== 'working') {
           sendJson(res, 400, { error: 'Revert is only supported in working-tree mode.' });
           return;
         }
@@ -530,7 +652,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
           if (normalized === '.diffsonar/agent-prompt.md') {
             return;
           }
-          if (options.target.mode === 'range' && !normalized.startsWith('.diffsonar/')) {
+          if (activeTarget.mode === 'range' && !normalized.startsWith('.diffsonar/')) {
             return;
           }
         }
@@ -547,7 +669,7 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         return;
       }
       pollingBusy = true;
-      void computeWorkspaceFingerprint(repoRoot, options.target.mode)
+      void computeWorkspaceFingerprint(repoRoot, activeTarget.mode)
         .then((nextFingerprint) => {
           if (!closed && nextFingerprint !== lastFingerprint) {
             lastFingerprint = nextFingerprint;
