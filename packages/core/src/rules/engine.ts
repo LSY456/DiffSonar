@@ -1,7 +1,9 @@
 import type { FileSemanticDiff, RiskFinding, RiskSeverity } from '../contracts/review-report.js';
+import { asyncAntiPatternRule, deadLogicRule, stubImplementationRule } from './ai-defect-rules.js';
 import { guardClauseRemovedRule, swallowedErrorRule } from './error-rules.js';
 import {
   dependencyMutationRule,
+  injectionAndDeserializationRule,
   secretAndDangerousExecRule,
   sensitivePathRule,
 } from './security-and-dep-rules.js';
@@ -29,8 +31,12 @@ export const DEFAULT_PHASE1_RULES: readonly RiskRule[] = [
   anyTypeEscapeRule,
   exportRemovedRule,
   secretAndDangerousExecRule,
+  injectionAndDeserializationRule,
   sensitivePathRule,
   dependencyMutationRule,
+  stubImplementationRule,
+  deadLogicRule,
+  asyncAntiPatternRule,
 ];
 
 const IGNORE_LINE_RE = /diffsonar-ignore(?:-next-line)?\b([^\r\n]*)/i;
@@ -47,7 +53,7 @@ function directiveMatchesRule(restText: string, ruleId: string): boolean {
 }
 
 /**
- * 统一行内与文件级抑制解析器（全 12 条 DS-* 规则生效）：
+ * 统一行内与文件级抑制解析器（全量 DS-* 规则生效）：
  * - 文件顶部 5 行内的 `diffsonar-ignore-file [DS-XXX-NNN]`
  * - 目标行或紧邻上一行的 `diffsonar-ignore [DS-XXX-NNN]` / `diffsonar-ignore-next-line [DS-XXX-NNN]`
  */

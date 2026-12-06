@@ -182,7 +182,11 @@ export function renderI18nBundle(): string {
         'DS-API-003': '核心逻辑大幅修改但缺测试变更',
         'DS-SEC-001': '疑似硬编码密钥或高危动态执行',
         'DS-SEC-002': '敏感边界文件被修改',
+        'DS-SEC-003': 'SQL 拼接 / XSS / 不安全反序列化',
         'DS-DEP-001': '依赖清单或构建脚本被修改',
+        'DS-STUB-001': 'AI 占位实现/未完成假逻辑',
+        'DS-LOGIC-001': '恒真/恒假条件或不可达代码',
+        'DS-ASYNC-001': '异步调用漏 await 或反模式',
       },
     },
     en: {
