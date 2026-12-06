@@ -5,7 +5,7 @@ import { type CliIO, runCheckCommand } from './commands/check.js';
 import { runMcpCommand } from './commands/mcp.js';
 import { runUiCommand } from './commands/ui.js';
 
-export const CLI_VERSION = '0.4.0';
+export const CLI_VERSION = '0.5.0';
 
 export function createDefaultRegistry(): LanguageRegistry {
   const registry = new LanguageRegistry();

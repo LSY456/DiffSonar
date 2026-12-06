@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml/badge.svg)](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org/)
+[![Node.js >= 20.12](https://img.shields.io/badge/Node.js-%3E%3D20.12-339933.svg)](https://nodejs.org/)
 [![Zero-LLM Core](https://img.shields.io/badge/Core-100%25%20%E7%A1%AE%E5%AE%9A%E6%80%A7%20AST-0ea5e9.svg)](#为什么需要-diffsonar)
 
 [English](./README.md) | **简体中文**
@@ -47,12 +47,25 @@ AI 编程助手（**Claude Code、Cursor、Codex、Antigravity**）让写代码�
 
 ## 快速开始
 
-### 1. 安装与终端体检（`diffsonar check`）
+### 1. 5 秒零配置演示或源码运行
+
+```bash
+# 发布到 npm 后一行体验内置 AI 缺陷演示沙盒（破坏性签名 + 吞异常 + 删断言 + 影响面预览）
+npx diffsonar --demo
+
+# 或在任意 Git 仓库目录下直接启动本地审查台
+npx diffsonar
+```
+
+也可以直接从源码构建体验：
 
 ```bash
 git clone https://github.com/LSY456/DiffSonar.git
 cd DiffSonar
 pnpm install && pnpm build
+
+# 5 秒启动内置演示沙盒
+node packages/cli/dist/bin.js --demo
 
 # 终端体检 + CI 门禁（命中高危返回退出码 2）
 node packages/cli/dist/bin.js check --fail-on high --cwd <目标仓库路径>
@@ -90,14 +103,14 @@ DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI
     "mcpServers": {
       "diffsonar": {
         "command": "node",
-        "args": ["D:/diffsonar/packages/cli/dist/bin.js", "mcp", "--cwd", "你的项目路径"]
+        "args": ["<DiffSonar路径>/packages/cli/dist/bin.js", "mcp", "--cwd", "<你的项目路径>"]
       }
     }
   }
   ```
 - **Claude Code CLI**（终端一键注册或写入项目 `.mcp.json`）：
   ```bash
-  claude mcp add diffsonar -- node "D:/diffsonar/packages/cli/dist/bin.js" mcp --cwd "你的项目路径"
+  claude mcp add diffsonar -- node "<DiffSonar路径>/packages/cli/dist/bin.js" mcp --cwd "<你的项目路径>"
   ```
 - **VS Code Copilot / Agent**（项目根目录 `.vscode/mcp.json`）：
   ```json
@@ -106,7 +119,7 @@ DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI
       "diffsonar": {
         "type": "stdio",
         "command": "node",
-        "args": ["D:/diffsonar/packages/cli/dist/bin.js", "mcp", "--cwd", "你的项目路径"]
+        "args": ["<DiffSonar路径>/packages/cli/dist/bin.js", "mcp", "--cwd", "<你的项目路径>"]
       }
     }
   }

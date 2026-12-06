@@ -25,7 +25,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "bench": "node scripts/benchmark.mjs",
-    "pack:check": "pnpm -r --filter ./packages/* exec npm pack --dry-run",
+    "pack:check": "node scripts/verify-pack.mjs",
     "check": "pnpm lint && pnpm typecheck && pnpm build && pnpm test"
   },
   "devDependencies": {
