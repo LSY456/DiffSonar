@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml/badge.svg)](https://github.com/LSY456/DiffSonar/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org/)
+[![Node.js >= 20.12](https://img.shields.io/badge/Node.js-%3E%3D20.12-339933.svg)](https://nodejs.org/)
 [![Zero-LLM Core](https://img.shields.io/badge/Core-100%25%20Deterministic%20AST-0ea5e9.svg)](#why-diffsonar)
 
 **English** | [简体中文](./README.zh-CN.md)
@@ -59,12 +59,25 @@ Measured on Windows 11 / Node.js v24.14.1 (`web-tree-sitter` WASM, zero `node-gy
 
 ## Quick Start
 
-### 1. Run from source (or npm once published)
+### 1. Instant 5-Second Demo or Run from Source
+
+```bash
+# Try the built-in interactive AI refactor sandbox (once published to npm)
+npx diffsonar --demo
+
+# Or launch directly in your current Git repository
+npx diffsonar
+```
+
+Or run from source:
 
 ```bash
 git clone https://github.com/LSY456/DiffSonar.git
 cd DiffSonar
 pnpm install && pnpm build
+
+# Launch the 5-second demo sandbox (synthetic AI risks + Blast Radius + noise folding)
+node packages/cli/dist/bin.js --demo
 ```
 
 ### 2. Terminal Risk Check & CI Gate (`diffsonar check`)

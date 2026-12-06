@@ -3,6 +3,26 @@
 All notable changes to **DiffSonar** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-06
+
+### Added
+- **Sonar Precision Instrument Web UI (`@diffsonar/web`)**:
+  - Ground-up redesign featuring Obsidian Carbon + Emerald-Teal Dark mode and Warm Editorial Ivory Light mode, top Verdict Instrument Strip with circular review progress ring, and one-click "Queue all high risks".
+  - Online diff target switcher (`Working Tree` / `Staged` / `Last Commit`), expandable hunk context lines, Blast Radius un-updated caller inline code peek, persistent `diffLayout` & `reviewedUnitIds`, and one-click false-positive dismissal (session dismiss or inline `diffsonar-ignore-next-line` write).
+  - Resizable/collapsible sidebar, 3-way sidebar filter (`All` / `Unreviewed` / `Risks`), sticky diff headers, full keyboard navigation + `?` shortcuts dialog, and `sessionStorage`-backed F5 reload token persistence.
+- **5-Second Demo Sandbox & Node 20 LTS Support (`@diffsonar/cli`)**:
+  - Added `diffsonar --demo` (and TTY default `diffsonar` → `ui`) launching a synthetic AI refactor sandbox with breaking exports, swallowed errors, skipped tests, and Blast Radius callers.
+  - Lowered minimum Node requirement to `>=20.12.0` with Node 20/22 CI matrix and added real `pnpm pack` verification (`scripts/verify-pack.mjs`) ensuring zero `workspace:*` references in published tarballs.
+- **Unified Rule Suppression & Glob Overrides (`@diffsonar/core`)**:
+  - All 12 `DS-*` rules now honor `diffsonar-ignore`, `diffsonar-ignore-next-line [RULE_ID]`, and file-level `diffsonar-ignore-file`.
+  - `.diffsonarrc.json` now supports standard glob matching (`**`, `*`, `?`) and path-scoped `overrides`.
+- **MCP & Session Hardening**:
+  - Atomic temporary-file + `rename` writes for `.diffsonar/review-session.json`; optional `cwd` parameter on all 4 MCP tools; `get_risk_findings` supports `mode`/`baseRef`/`headRef`; automatic IDE tab detection in Web UI.
+
+### Fixed
+- Automatically fall back to Git's empty tree hash when running `HEAD~1..HEAD` on single-commit repositories (such as newly initialized repos or `--demo`).
+- Removed duplicate `version: 10` in `pnpm/action-setup@v4` workflows so CI respects `packageManager` cleanly.
+
 ## [0.4.0] - 2026-11-28
 
 First public release covering the complete local-first deterministic semantic review pipeline.
