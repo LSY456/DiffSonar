@@ -19,7 +19,9 @@ export type RiskCategory =
   | 'type-safety'
   | 'contract'
   | 'security'
-  | 'dependency';
+  | 'dependency'
+  | 'logic'
+  | 'async';
 
 export type SymbolKind =
   | 'function'
