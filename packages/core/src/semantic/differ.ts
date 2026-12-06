@@ -210,6 +210,9 @@ export function buildSemanticFileDiff(
         riskIds: [],
         beforeRange: beforeSym.range,
         afterRange: afterSym.range,
+        // 仅在符号签名存在时透传，供跨文件契约规则判断向后兼容性
+        ...(beforeSym.signature ? { beforeSignature: beforeSym.signature } : {}),
+        ...(afterSym.signature ? { afterSignature: afterSym.signature } : {}),
         hunkIds,
       });
     }
@@ -254,6 +257,8 @@ export function buildSemanticFileDiff(
           riskIds: [],
           beforeRange: movedSource.range,
           afterRange: afterSym.range,
+          ...(movedSource.signature ? { beforeSignature: movedSource.signature } : {}),
+          ...(afterSym.signature ? { afterSignature: afterSym.signature } : {}),
           hunkIds,
         });
       } else {
@@ -281,6 +286,7 @@ export function buildSemanticFileDiff(
         isNoise: false,
         riskIds: [],
         afterRange: afterSym.range,
+        ...(afterSym.signature ? { afterSignature: afterSym.signature } : {}),
         hunkIds,
       });
     }
@@ -308,6 +314,7 @@ export function buildSemanticFileDiff(
         isNoise: false,
         riskIds: [],
         beforeRange: beforeSym.range,
+        ...(beforeSym.signature ? { beforeSignature: beforeSym.signature } : {}),
         hunkIds,
       });
     }

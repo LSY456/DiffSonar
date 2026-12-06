@@ -78,6 +78,8 @@ export interface CallerRef {
   edgeType: 'calls' | 'imports' | 'references' | 'tests';
   updatedInDiff: boolean;
   snippet?: string;
+  /** 跨文件符号绑定置信度：verified 表示已通过 import/barrel 或同文件确认；name_only 表示仅同名匹配 */
+  confidence?: 'verified' | 'name_only';
 }
 
 export interface RiskEvidence {
@@ -112,6 +114,9 @@ export interface SemanticUnit {
   riskIds: string[];
   beforeRange?: LineRange;
   afterRange?: LineRange;
+  /** 变更前后的导出符号签名文本，供跨文件契约规则判断向后兼容性 */
+  beforeSignature?: string;
+  afterSignature?: string;
   hunkIds: string[];
 }
 

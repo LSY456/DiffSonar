@@ -117,4 +117,261 @@ describe('局部 Blast Radius 影响面反查、DS-API-001 与 .diffsonarrc.json
       await rm(repoDir, { recursive: true, force: true });
     }
   });
+
+  it('跨模块同名函数消歧：修改 pricing.ts 签名不误报从 other.ts 导入同名函数的调用方', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-disambig-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'src'), { recursive: true });
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function formatAmount(value: number): string {\n  return "$" + String(value);\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'other.ts'),
+        'export function formatAmount(value: number): string {\n  return String(value) + " RMB";\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'pricing-consumer.ts'),
+        "import { formatAmount } from './pricing.js';\nexport const renderPrice = () => formatAmount(99);\n",
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'other-consumer.ts'),
+        "import { formatAmount } from './other.js';\nexport const renderOther = () => formatAmount(42);\n",
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      // 仅对 src/pricing.ts 做破坏性签名修改（新增必填参数）
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function formatAmount(value: number, currency: string): string {\n  return currency + " " + String(value);\n}\n',
+        'utf8',
+      );
+
+      const report = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+      });
+
+      const callerFiles = report.blastRadius.nodes
+        .filter((n) => n.nodeType !== 'changed_symbol')
+        .map((n) => n.filePath);
+
+      expect(callerFiles).toContain('src/pricing-consumer.ts');
+      expect(callerFiles).not.toContain('src/other-consumer.ts');
+
+      const apiRisk = report.risks.find((r) => r.ruleId === 'DS-API-001');
+      expect(apiRisk?.severity).toBe('critical');
+      const affectedFiles = (apiRisk?.evidence.affectedCallers ?? []).map((c) => c.filePath);
+      expect(affectedFiles).toContain('src/pricing-consumer.ts');
+      expect(affectedFiles).not.toContain('src/other-consumer.ts');
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('2-hop barrel index.ts re-export 追踪：高置信识别未更新调用方并命中 DS-API-001', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-barrel-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'src'), { recursive: true });
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculatePrice(base: number): number {\n  return base * 1.1;\n}\n',
+        'utf8',
+      );
+      // 1-hop barrel: src/index.ts 重新导出 calculatePrice
+      await writeFile(
+        join(repoDir, 'src', 'index.ts'),
+        "export { calculatePrice } from './pricing.js';\n",
+        'utf8',
+      );
+      // 2-hop barrel: src/public.ts 通过 export * 再次转发 src/index.ts
+      await writeFile(join(repoDir, 'src', 'public.ts'), "export * from './index.js';\n", 'utf8');
+      await writeFile(
+        join(repoDir, 'src', 'barrel-consumer.ts'),
+        "import { calculatePrice } from './index.js';\nexport const subtotal = () => calculatePrice(150);\n",
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'deep-barrel-consumer.ts'),
+        "import { calculatePrice } from './public.js';\nexport const deepSubtotal = () => calculatePrice(300);\n",
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      // 破坏性修改 calculatePrice 签名
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculatePrice(base: number, taxRate: number): number {\n  return base * (1 + taxRate);\n}\n',
+        'utf8',
+      );
+
+      const report = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+      });
+
+      const apiRisk = report.risks.find((r) => r.ruleId === 'DS-API-001');
+      expect(apiRisk?.severity).toBe('critical');
+
+      const affectedCallers = apiRisk?.evidence.affectedCallers ?? [];
+      const barrelCaller = affectedCallers.find((c) => c.filePath === 'src/barrel-consumer.ts');
+      const deepBarrelCaller = affectedCallers.find(
+        (c) => c.filePath === 'src/deep-barrel-consumer.ts',
+      );
+
+      expect(barrelCaller).toBeDefined();
+      expect(barrelCaller?.confidence).toBe('verified');
+      expect(barrelCaller?.updatedInDiff).toBe(false);
+
+      expect(deepBarrelCaller).toBeDefined();
+      expect(deepBarrelCaller?.confidence).toBe('verified');
+      expect(deepBarrelCaller?.updatedInDiff).toBe(false);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('向后兼容签名变更免误报：新增尾部可选参数或默认参数时不触发 critical DS-API-001', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-compat-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'src'), { recursive: true });
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        [
+          'export function formatPrice(base: number): string {',
+          '  return "$" + String(base);',
+          '}',
+          'export function calculatePrice(base: number): number {',
+          '  return base * 1.1;',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'consumer.ts'),
+        [
+          "import { calculatePrice, formatPrice } from './pricing.js';",
+          'export const display = () => formatPrice(100) + " / " + String(calculatePrice(100));',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      // 新增尾部可选参数 currency?: string 与默认参数 taxRate = 0.1
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        [
+          'export function formatPrice(base: number, currency?: string): string {',
+          "  return (currency ?? '$') + String(base);",
+          '}',
+          'export function calculatePrice(base: number, taxRate = 0.1): number {',
+          '  return base * (1 + taxRate);',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const report = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+      });
+
+      const criticalApiRisks = report.risks.filter(
+        (r) => r.ruleId === 'DS-API-001' && r.severity === 'critical',
+      );
+      expect(criticalApiRisks).toHaveLength(0);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('调用行精准锚定：Blast Radius 节点 line 与 DS-API-001 affectedCallers 均指向实际调用行而非 import 行', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-line-anchor-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'src'), { recursive: true });
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculatePrice(base: number): number {\n  return base * 1.1;\n}\n',
+        'utf8',
+      );
+      // 第 1 行是 import，第 4 行才是实际调用
+      await writeFile(
+        join(repoDir, 'src', 'invoice.ts'),
+        [
+          "import { calculatePrice } from './pricing.js';",
+          '',
+          'const baseAmount = 200;',
+          'export const invoiceTotal = () => calculatePrice(baseAmount);',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculatePrice(base: number, taxRate: number): number {\n  return base * (1 + taxRate);\n}\n',
+        'utf8',
+      );
+
+      const report = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+      });
+
+      const invoiceNode = report.blastRadius.nodes.find((n) => n.filePath === 'src/invoice.ts');
+      expect(invoiceNode).toBeDefined();
+      expect(invoiceNode?.line).toBe(4);
+
+      const apiRisk = report.risks.find((r) => r.ruleId === 'DS-API-001');
+      expect(apiRisk?.severity).toBe('critical');
+      const invoiceCallers = (apiRisk?.evidence.affectedCallers ?? []).filter(
+        (c) => c.filePath === 'src/invoice.ts',
+      );
+      expect(invoiceCallers).toHaveLength(1);
+      expect(invoiceCallers[0]?.line).toBe(4);
+      expect(invoiceCallers[0]?.edgeType).toBe('calls');
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
 });
