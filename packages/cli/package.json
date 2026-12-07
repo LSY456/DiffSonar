@@ -37,6 +37,7 @@
   },
   "dependencies": {
     "@diffsonar/core": "workspace:*",
+    "@diffsonar/plugin-go": "workspace:*",
     "@diffsonar/plugin-python": "workspace:*",
     "@diffsonar/plugin-ts": "workspace:*",
     "@diffsonar/web": "workspace:*"

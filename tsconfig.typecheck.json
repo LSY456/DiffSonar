@@ -6,6 +6,7 @@
       "@diffsonar/core": ["./packages/core/src/index.ts"],
       "@diffsonar/plugin-ts": ["./packages/plugin-ts/src/index.ts"],
       "@diffsonar/plugin-python": ["./packages/plugin-python/src/index.ts"],
+      "@diffsonar/plugin-go": ["./packages/plugin-go/src/index.ts"],
       "@diffsonar/web": ["./packages/web/src/index.ts"]
     }
   },

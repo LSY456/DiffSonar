@@ -84,8 +84,11 @@ export function extractFileSymbols(
     if (!name) {
       continue;
     }
-    // Python convention: leading underscore marks internal symbols
-    if (plugin.id === 'python' && name.startsWith('_')) {
+    // 委托插件判定符号公开性（向后兼容未实现钩子的 Python 插件）
+    const isExported = plugin.isSymbolExported
+      ? plugin.isSymbolExported(name)
+      : plugin.id !== 'python' || !name.startsWith('_');
+    if (!isExported) {
       continue;
     }
     exportedNames.add(name);

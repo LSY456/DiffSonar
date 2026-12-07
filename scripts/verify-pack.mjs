@@ -8,6 +8,7 @@ const PACKAGES = [
   'packages/core',
   'packages/plugin-ts',
   'packages/plugin-python',
+  'packages/plugin-go',
   'packages/web',
   'packages/cli',
 ];

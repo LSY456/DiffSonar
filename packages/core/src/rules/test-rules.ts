@@ -1,6 +1,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { LineRange, RiskFinding } from '../contracts/review-report.js';
 import type { ParsedDocument } from '../parser/tree-sitter.js';
+import { isJsTsPlugin, type TestCaseScope } from '../plugin/types.js';
 import {
   createFinding,
   extractLinesSnippet,
@@ -14,12 +15,6 @@ const TS_SKIP_RUNNERS = new Set(['it', 'test', 'describe', 'suite']);
 const TS_SKIP_MODIFIERS = new Set(['skip', 'only', 'todo']);
 const TS_SKIP_STANDALONE = new Set(['xit', 'xtest', 'xdescribe', 'fit', 'fdescribe']);
 const TS_ASSERTION_PREFIX = /^(expect|assert|should)/i;
-
-interface TestCaseScope {
-  name: string;
-  range: LineRange;
-  assertionCount: number;
-}
 
 function countTsAssertions(node: Node): number {
   let count = 0;
@@ -180,7 +175,16 @@ export const testAssertionsReducedRule: RiskRule = {
       return [];
     }
 
-    const extract = ctx.plugin.id === 'python' ? extractPythonTestCases : extractTsTestCases;
+    const extract = ctx.plugin.extractTestCases
+      ? (doc: ParsedDocument) => ctx.plugin?.extractTestCases?.(doc) ?? []
+      : ctx.plugin.id === 'python'
+        ? extractPythonTestCases
+        : isJsTsPlugin(ctx.plugin.id)
+          ? extractTsTestCases
+          : undefined;
+    if (!extract) {
+      return [];
+    }
     const beforeCases = extract(ctx.beforeDoc);
     const afterCases = extract(ctx.afterDoc);
     const afterMap = new Map(afterCases.map((c) => [c.name, c]));
@@ -250,6 +254,37 @@ export const testSkipAddedRule: RiskRule = {
     const findings: RiskFinding[] = [];
     const seenLines = new Set<number>();
 
+    // 优先委托语言插件提供的测试跳过提取钩子（如 Go t.Skip / t.Skipf / t.SkipNow）
+    if (ctx.plugin.extractTestSkips) {
+      for (const hit of ctx.plugin.extractTestSkips(ctx.afterDoc)) {
+        if (
+          !rangeHasAddedLine(hit.range, ctx.lineStats.addedLineNumbers) ||
+          seenLines.has(hit.range[0])
+        ) {
+          continue;
+        }
+        seenLines.add(hit.range[0]);
+        findings.push(
+          createFinding({
+            ruleId: 'DS-TEST-002',
+            severity: 'critical',
+            category: 'test',
+            title: `Added test skip directive (${hit.label})`,
+            summary: `Newly added "${hit.label}" disables test execution at line ${hit.range[0]}.`,
+            filePath: ctx.rawFile.filePath,
+            lineRange: hit.range,
+            evidence: {
+              afterSnippet: extractLinesSnippet(ctx.rawFile.afterContent, hit.range, 3),
+            },
+            suggestedFixPrompt:
+              hit.suggestedFixPrompt ??
+              `Remove "${hit.label}" at ${ctx.rawFile.filePath}:${hit.range[0]} so the full test suite runs.`,
+          }),
+        );
+      }
+      return findings;
+    }
+
     if (ctx.plugin.id === 'python') {
       for (const capture of ctx.afterDoc.queryCaptures('risks')) {
         if (capture.name !== 'risk.decorator') {
@@ -283,6 +318,10 @@ export const testSkipAddedRule: RiskRule = {
           }),
         );
       }
+      return findings;
+    }
+
+    if (!isJsTsPlugin(ctx.plugin.id)) {
       return findings;
     }
 

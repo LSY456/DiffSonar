@@ -1,5 +1,6 @@
 import type { Node } from 'web-tree-sitter';
 import type { LineRange, RiskFinding } from '../contracts/review-report.js';
+import { isJsTsPlugin } from '../plugin/types.js';
 import {
   createFinding,
   extractLinesSnippet,
@@ -557,6 +558,9 @@ export const stubImplementationRule: RiskRule = {
     if (ctx.plugin.id === 'python') {
       return evaluatePythonStubFunctions(ctx);
     }
+    if (!isJsTsPlugin(ctx.plugin.id)) {
+      return [];
+    }
     return evaluateTsStubFunctions(ctx);
   },
 };
@@ -995,6 +999,9 @@ export const deadLogicRule: RiskRule = {
     if (ctx.plugin.id === 'python') {
       return evaluatePythonDeadLogic(ctx);
     }
+    if (!isJsTsPlugin(ctx.plugin.id)) {
+      return [];
+    }
     return evaluateTsDeadLogic(ctx);
   },
 };
@@ -1328,6 +1335,9 @@ export const asyncAntiPatternRule: RiskRule = {
     }
     if (ctx.plugin.id === 'python') {
       return evaluatePythonAsyncAntiPatterns(ctx);
+    }
+    if (!isJsTsPlugin(ctx.plugin.id)) {
+      return [];
     }
     return evaluateTsAsyncAntiPatterns(ctx);
   },

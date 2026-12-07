@@ -4,6 +4,7 @@
     { "path": "./packages/core" },
     { "path": "./packages/plugin-ts" },
     { "path": "./packages/plugin-python" },
+    { "path": "./packages/plugin-go" },
     { "path": "./packages/cli" },
     { "path": "./packages/web" }
   ]

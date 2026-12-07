@@ -9,6 +9,7 @@
     { "path": "../core" },
     { "path": "../plugin-ts" },
     { "path": "../plugin-python" },
+    { "path": "../plugin-go" },
     { "path": "../web" }
   ],
   "include": ["src/**/*.ts"]

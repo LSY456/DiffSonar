@@ -1,0 +1,32 @@
+{
+  "name": "@diffsonar/plugin-go",
+  "version": "0.5.0",
+  "description": "Go language plugin for DiffSonar.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LSY456/DiffSonar.git",
+    "directory": "packages/plugin-go"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "queries"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@diffsonar/core": "workspace:*",
+    "tree-sitter-wasms": "^0.1.13"
+  }
+}

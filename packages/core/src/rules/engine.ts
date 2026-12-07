@@ -136,6 +136,11 @@ export function evaluateFileRisks(
       isTestFile: ctx.isTestFile,
       beforeContent: ctx.rawFile.beforeContent,
       afterContent: ctx.rawFile.afterContent,
+      beforeDoc: ctx.beforeDoc,
+      afterDoc: ctx.afterDoc,
+      lineStats: ctx.lineStats,
+      beforeSymbols: ctx.beforeSymbols,
+      afterSymbols: ctx.afterSymbols,
     });
     for (const finding of custom) {
       if (
