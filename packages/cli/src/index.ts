@@ -3,6 +3,7 @@ import { goLanguagePlugin } from '@diffsonar/plugin-go';
 import { pythonLanguagePlugin } from '@diffsonar/plugin-python';
 import { tsPlugins } from '@diffsonar/plugin-ts';
 import { type CliIO, runCheckCommand } from './commands/check.js';
+import { runHookCommand } from './commands/hook.js';
 import { runMcpCommand } from './commands/mcp.js';
 import { runUiCommand } from './commands/ui.js';
 
@@ -34,12 +35,15 @@ export function formatHelpText(): string {
     '  diffsonar check [options]   Analyze current diff and print risk report',
     '  diffsonar ui [options]      Launch local interactive review UI (127.0.0.1)',
     '  diffsonar mcp [options]     Start local MCP server over stdio (Agent feedback loop)',
+    '  diffsonar hook <install|uninstall|status> [options]  Manage Git pre-commit/pre-push hook',
     '',
     'Check Options:',
     '  --staged                    Analyze staged changes only',
     '  --range <base...head>       Analyze a git ref range (e.g. main...HEAD)',
     '  --base <ref>                Compare against a base ref',
     '  --cwd <path>                Target git repository directory',
+    '  --format <type>             Output format: terminal | json | markdown | sarif',
+    '  -o, --output <path>         Write report to file instead of stdout',
     '  --json                      Output strict ReviewReport v1 JSON',
     '  --fail-on <level>           Exit with code 2 if risks >= critical|high|medium|info',
     '  --no-color                  Disable ANSI colors',
@@ -96,6 +100,9 @@ export async function runCli(
     if (command === 'mcp') {
       return await runMcpCommand(rest, createDefaultRegistry(), CLI_VERSION, cwd);
     }
+    if (command === 'hook') {
+      return await runHookCommand(rest, io, cwd);
+    }
     io.stderr(
       `Command "${command}" is scheduled for upcoming milestones. Run "diffsonar --help" for details.\n`,
     );
@@ -107,9 +114,26 @@ export async function runCli(
   }
 }
 
-export { parseCheckArgs, runCheckCommand, shouldFailGate } from './commands/check.js';
+export {
+  type CheckOutputFormat,
+  parseCheckArgs,
+  runCheckCommand,
+  shouldFailGate,
+} from './commands/check.js';
+export {
+  HOOK_BLOCK_END,
+  HOOK_BLOCK_START,
+  type HookAction,
+  type HookCommandOptions,
+  type HookName,
+  parseHookArgs,
+  resolveHooksDir,
+  runHookCommand,
+} from './commands/hook.js';
 export { parseMcpArgs, runMcpCommand } from './commands/mcp.js';
 export { parseUiArgs, runUiCommand } from './commands/ui.js';
+export { formatMarkdownReport, MARKDOWN_COMMENT_MARKER } from './formatters/markdown.js';
+export { formatSarifReport } from './formatters/sarif.js';
 export { formatTerminalReport } from './formatters/terminal.js';
 export {
   handleMcpMessage,
