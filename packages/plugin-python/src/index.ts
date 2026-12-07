@@ -29,6 +29,9 @@ export const pythonLanguagePlugin: LanguagePlugin = {
     const normalized = filePath.replace(/\\/g, '/');
     return PYTHON_TEST_FILE_PATTERN.test(normalized);
   },
+  isSymbolExported(name: string): boolean {
+    return !name.startsWith('_');
+  },
   getQuerySource: loadQuery,
   normalizeSignature(rawSignature: string): string {
     return rawSignature.replace(/\s+/g, ' ').trim();

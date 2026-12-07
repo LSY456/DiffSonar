@@ -1,6 +1,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { LineRange, RiskFinding } from '../contracts/review-report.js';
 import type { ParsedDocument } from '../parser/tree-sitter.js';
+import { isJsTsPlugin } from '../plugin/types.js';
 import {
   createFinding,
   extractLinesSnippet,
@@ -82,6 +83,9 @@ export const swallowedErrorRule: RiskRule = {
     if (!ctx.plugin || !ctx.afterDoc) {
       return [];
     }
+    if (ctx.plugin.id !== 'python' && !isJsTsPlugin(ctx.plugin.id)) {
+      return [];
+    }
 
     const findings: RiskFinding[] = [];
     const seenLines = new Set<number>();
@@ -143,11 +147,7 @@ export const swallowedErrorRule: RiskRule = {
   },
 };
 
-function countThrowsInRange(
-  doc: ParsedDocument,
-  captureName: 'risk.throw' | 'risk.raise',
-  range: LineRange,
-): number {
+function countThrowsInRange(doc: ParsedDocument, captureName: string, range: LineRange): number {
   let count = 0;
   for (const capture of doc.queryCaptures('risks')) {
     if (capture.name !== captureName) {
@@ -171,7 +171,18 @@ export const guardClauseRemovedRule: RiskRule = {
       return [];
     }
 
-    const captureName = ctx.plugin.id === 'python' ? 'risk.raise' : 'risk.throw';
+    const guardSpec =
+      ctx.plugin.guardStatementSpec ??
+      (ctx.plugin.id === 'python'
+        ? { captureName: 'risk.raise', label: 'raise' }
+        : isJsTsPlugin(ctx.plugin.id)
+          ? { captureName: 'risk.throw', label: 'throw' }
+          : undefined);
+    if (!guardSpec) {
+      return [];
+    }
+
+    const captureName = guardSpec.captureName;
     const afterByKey = new Map(ctx.afterSymbols.map((s) => [`${s.kind}:${s.name}`, s]));
     const findings: RiskFinding[] = [];
 
@@ -194,7 +205,7 @@ export const guardClauseRemovedRule: RiskRule = {
             severity: 'high',
             category: 'error-handling',
             title: `Defensive error check removed in "${afterSym.name}" (${beforeCount} -> ${afterCount})`,
-            summary: `Function "${afterSym.name}" reduced its ${ctx.plugin.id === 'python' ? 'raise' : 'throw'} statements from ${beforeCount} to ${afterCount}. Verify guard clauses were not accidentally dropped during refactoring.`,
+            summary: `Function "${afterSym.name}" reduced its ${guardSpec.label} statements from ${beforeCount} to ${afterCount}. Verify guard clauses were not accidentally dropped during refactoring.`,
             filePath: ctx.rawFile.filePath,
             symbolName: afterSym.name,
             lineRange: afterSym.range,

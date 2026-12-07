@@ -74,11 +74,15 @@ export {
 } from './parser/tree-sitter.js';
 
 export {
+  type GuardStatementSpec,
+  isJsTsPlugin,
   type LanguagePlugin,
   LanguageRegistry,
   type PluginRiskContext,
   type QueryKind,
   type SymbolNode,
+  type TestCaseScope,
+  type TestSkipHit,
 } from './plugin/types.js';
 
 export { evaluateCrossFileContractRules } from './rules/contract-rules.js';
@@ -91,8 +95,10 @@ export {
 export {
   type CreateFindingInput,
   createFinding,
+  extractLinesSnippet,
   type RiskRule,
   type RiskRuleContext,
+  rangeHasAddedLine,
 } from './rules/types.js';
 
 export {

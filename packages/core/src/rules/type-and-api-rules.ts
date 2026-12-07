@@ -1,6 +1,7 @@
 import type { Node } from 'web-tree-sitter';
 import type { LineRange, RiskFinding } from '../contracts/review-report.js';
 import type { ParsedDocument } from '../parser/tree-sitter.js';
+import { isJsTsPlugin } from '../plugin/types.js';
 import {
   createFinding,
   extractLinesSnippet,
@@ -45,6 +46,7 @@ const SUPPRESSION_PATTERNS: Array<{ regex: RegExp; label: string; fileWide?: boo
   { regex: /biome-ignore\b/, label: 'biome-ignore' },
   { regex: /#\s*type:\s*ignore\b/, label: '# type: ignore' },
   { regex: /#\s*noqa\b/, label: '# noqa' },
+  { regex: /\/\/\s*nolint\b/, label: '//nolint' },
 ];
 
 /**
@@ -199,6 +201,10 @@ export const anyTypeEscapeRule: RiskRule = {
           );
         }
       }
+      return findings;
+    }
+
+    if (!isJsTsPlugin(ctx.plugin.id)) {
       return findings;
     }
 

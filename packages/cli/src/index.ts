@@ -1,4 +1,5 @@
 import { LanguageRegistry, REVIEW_REPORT_SCHEMA_VERSION } from '@diffsonar/core';
+import { goLanguagePlugin } from '@diffsonar/plugin-go';
 import { pythonLanguagePlugin } from '@diffsonar/plugin-python';
 import { tsPlugins } from '@diffsonar/plugin-ts';
 import { type CliIO, runCheckCommand } from './commands/check.js';
@@ -14,6 +15,7 @@ export function createDefaultRegistry(): LanguageRegistry {
     registry.register(plugin);
   }
   registry.register(pythonLanguagePlugin);
+  registry.register(goLanguagePlugin);
   return registry;
 }
 

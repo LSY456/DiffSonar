@@ -29,6 +29,9 @@ importers:
       '@diffsonar/core':
         specifier: workspace:*
         version: link:../core
+      '@diffsonar/plugin-go':
+        specifier: workspace:*
+        version: link:../plugin-go
       '@diffsonar/plugin-python':
         specifier: workspace:*
         version: link:../plugin-python
@@ -44,6 +47,15 @@ importers:
       web-tree-sitter:
         specifier: ~0.25.10
         version: 0.25.10
+
+  packages/plugin-go:
+    dependencies:
+      '@diffsonar/core':
+        specifier: workspace:*
+        version: link:../core
+      tree-sitter-wasms:
+        specifier: ^0.1.13
+        version: 0.1.13
 
   packages/plugin-python:
     dependencies:
