@@ -1,59 +1,59 @@
-name: 'DiffSonar Semantic Code Review'
-description: 'Deterministic semantic code review, AI risk radar, blast-radius summary, PR comments, and SARIF upload.'
+name: "DiffSonar Semantic Code Review"
+description: "Deterministic semantic code review, AI risk radar, blast-radius summary, PR comments, and SARIF upload."
 branding:
-  icon: 'shield'
-  color: 'green'
+  icon: "shield"
+  color: "green"
 
 inputs:
   fail-on:
-    description: 'Minimum risk severity to fail the gate (critical | high | medium | info | none).'
+    description: "Minimum risk severity to fail the gate (critical | high | medium | info | none)."
     required: false
-    default: 'high'
+    default: "high"
   base-ref:
-    description: 'Base Git ref for diff range. Defaults to PR base SHA on pull_request events, otherwise HEAD~1.'
+    description: "Base Git ref for diff range. Defaults to PR base SHA on pull_request events, otherwise HEAD~1."
     required: false
-    default: ''
+    default: ""
   head-ref:
-    description: 'Head Git ref for diff range.'
+    description: "Head Git ref for diff range."
     required: false
-    default: 'HEAD'
+    default: "HEAD"
   working-directory:
-    description: 'Repository working directory to analyze.'
+    description: "Repository working directory to analyze."
     required: false
-    default: '.'
+    default: "."
   comment-pr:
-    description: 'Whether to create or update an idempotent Pull Request comment with the Markdown report.'
+    description: "Whether to create or update an idempotent Pull Request comment with the Markdown report."
     required: false
-    default: 'true'
+    default: "true"
   upload-sarif:
-    description: 'Whether to upload the generated SARIF v2.1.0 report to GitHub Code Scanning.'
+    description: "Whether to upload the generated SARIF v2.1.0 report to GitHub Code Scanning."
     required: false
-    default: 'true'
+    default: "true"
   write-summary:
-    description: 'Whether to write the Markdown report to the GitHub Actions Job Step Summary.'
+    description: "Whether to write the Markdown report to the GitHub Actions Job Step Summary."
     required: false
-    default: 'true'
+    default: "true"
   diffsonar-version:
-    description: 'npm version tag of diffsonar to execute via npx.'
+    description: "npm version tag of diffsonar to execute via npx."
     required: false
-    default: 'latest'
+    default: "latest"
 
 outputs:
   exit-code:
-    description: 'Exit code returned by diffsonar check (0 = passed, 2 = failed risk gate, other = error).'
+    description: "Exit code returned by diffsonar check (0 = passed, 2 = failed risk gate, other = error)."
     value: ${{ steps.run-diffsonar.outputs.exit-code }}
   has-risks:
     description: 'Whether any deterministic risks were detected ("true" or "false").'
     value: ${{ steps.run-diffsonar.outputs.has-risks }}
   markdown-path:
-    description: 'Path to the generated Markdown report file.'
+    description: "Path to the generated Markdown report file."
     value: ${{ steps.run-diffsonar.outputs.markdown-path }}
   sarif-path:
-    description: 'Path to the generated SARIF v2.1.0 report file.'
+    description: "Path to the generated SARIF v2.1.0 report file."
     value: ${{ steps.run-diffsonar.outputs.sarif-path }}
 
 runs:
-  using: 'composite'
+  using: "composite"
   steps:
     - name: Run DiffSonar check
       id: run-diffsonar
@@ -212,7 +212,7 @@ runs:
       uses: github/codeql-action/upload-sarif@v3
       with:
         sarif_file: ${{ steps.run-diffsonar.outputs.sarif-path }}
-        category: 'diffsonar'
+        category: "diffsonar"
 
     - name: Enforce DiffSonar Gate
       shell: bash
