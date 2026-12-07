@@ -1,0 +1,226 @@
+name: 'DiffSonar Semantic Code Review'
+description: 'Deterministic semantic code review, AI risk radar, blast-radius summary, PR comments, and SARIF upload.'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  fail-on:
+    description: 'Minimum risk severity to fail the gate (critical | high | medium | info | none).'
+    required: false
+    default: 'high'
+  base-ref:
+    description: 'Base Git ref for diff range. Defaults to PR base SHA on pull_request events, otherwise HEAD~1.'
+    required: false
+    default: ''
+  head-ref:
+    description: 'Head Git ref for diff range.'
+    required: false
+    default: 'HEAD'
+  working-directory:
+    description: 'Repository working directory to analyze.'
+    required: false
+    default: '.'
+  comment-pr:
+    description: 'Whether to create or update an idempotent Pull Request comment with the Markdown report.'
+    required: false
+    default: 'true'
+  upload-sarif:
+    description: 'Whether to upload the generated SARIF v2.1.0 report to GitHub Code Scanning.'
+    required: false
+    default: 'true'
+  write-summary:
+    description: 'Whether to write the Markdown report to the GitHub Actions Job Step Summary.'
+    required: false
+    default: 'true'
+  diffsonar-version:
+    description: 'npm version tag of diffsonar to execute via npx.'
+    required: false
+    default: 'latest'
+
+outputs:
+  exit-code:
+    description: 'Exit code returned by diffsonar check (0 = passed, 2 = failed risk gate, other = error).'
+    value: ${{ steps.run-diffsonar.outputs.exit-code }}
+  has-risks:
+    description: 'Whether any deterministic risks were detected ("true" or "false").'
+    value: ${{ steps.run-diffsonar.outputs.has-risks }}
+  markdown-path:
+    description: 'Path to the generated Markdown report file.'
+    value: ${{ steps.run-diffsonar.outputs.markdown-path }}
+  sarif-path:
+    description: 'Path to the generated SARIF v2.1.0 report file.'
+    value: ${{ steps.run-diffsonar.outputs.sarif-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run DiffSonar check
+      id: run-diffsonar
+      shell: bash
+      env:
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_HEAD_REF: ${{ inputs.head-ref }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_DIFFSONAR_VERSION: ${{ inputs.diffsonar-version }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        RUNNER_TEMP_DIR: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+
+        BASE_REF="$INPUT_BASE_REF"
+        if [ -z "$BASE_REF" ]; then
+          if [ -n "$PR_BASE_SHA" ]; then
+            BASE_REF="$PR_BASE_SHA"
+          else
+            BASE_REF="HEAD~1"
+          fi
+        fi
+
+        HEAD_REF="${INPUT_HEAD_REF:-HEAD}"
+        WORK_DIR="${INPUT_WORKING_DIRECTORY:-.}"
+        PKG_VERSION="${INPUT_DIFFSONAR_VERSION:-latest}"
+        DIFFSONAR_PKG="diffsonar@${PKG_VERSION}"
+
+        MARKDOWN_PATH="${RUNNER_TEMP_DIR}/diffsonar-report.md"
+        SARIF_PATH="${RUNNER_TEMP_DIR}/diffsonar.sarif"
+
+        COMMON_ARGS=(
+          --cwd "$WORK_DIR"
+          --base "$BASE_REF"
+          --head "$HEAD_REF"
+        )
+
+        MD_ARGS=(
+          "${COMMON_ARGS[@]}"
+          --format markdown
+          --output "$MARKDOWN_PATH"
+        )
+        if [ -n "$INPUT_FAIL_ON" ] && [ "$INPUT_FAIL_ON" != "none" ]; then
+          MD_ARGS+=(--fail-on "$INPUT_FAIL_ON")
+        fi
+
+        # 使用 set +e 捕获真实退出码，确保触发门禁（exit 2）后仍能完成 Summary / PR 评论 / SARIF 上传
+        set +e
+        npx --yes "$DIFFSONAR_PKG" check "${MD_ARGS[@]}"
+        EXIT_CODE=$?
+        npx --yes "$DIFFSONAR_PKG" check "${COMMON_ARGS[@]}" --format sarif --output "$SARIF_PATH"
+        SARIF_EXIT=$?
+        set -e
+
+        if [ "$EXIT_CODE" -eq 0 ] && [ "$SARIF_EXIT" -ne 0 ] && [ "$SARIF_EXIT" -ne 2 ]; then
+          EXIT_CODE=$SARIF_EXIT
+        fi
+
+        HAS_RISKS="false"
+        if [ -f "$SARIF_PATH" ]; then
+          HAS_RISKS="$(SARIF_FILE="$SARIF_PATH" node -e '
+            const fs = require("node:fs");
+            try {
+              const data = JSON.parse(fs.readFileSync(process.env.SARIF_FILE, "utf8"));
+              const results = data?.runs?.[0]?.results;
+              process.stdout.write(Array.isArray(results) && results.length > 0 ? "true" : "false");
+            } catch {
+              process.stdout.write("false");
+            }
+          ')"
+        elif [ "$EXIT_CODE" -eq 2 ]; then
+          HAS_RISKS="true"
+        fi
+
+        {
+          echo "exit-code=${EXIT_CODE}"
+          echo "has-risks=${HAS_RISKS}"
+          if [ -f "$MARKDOWN_PATH" ]; then
+            echo "markdown-path=${MARKDOWN_PATH}"
+          else
+            echo "markdown-path="
+          fi
+          if [ -f "$SARIF_PATH" ]; then
+            echo "sarif-path=${SARIF_PATH}"
+          else
+            echo "sarif-path="
+          fi
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Write Job Step Summary
+      if: ${{ inputs.write-summary == 'true' && steps.run-diffsonar.outputs.markdown-path != '' }}
+      shell: bash
+      env:
+        MARKDOWN_PATH: ${{ steps.run-diffsonar.outputs.markdown-path }}
+      run: |
+        set -euo pipefail
+        if [ -f "$MARKDOWN_PATH" ]; then
+          cat "$MARKDOWN_PATH" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Comment on Pull Request
+      if: ${{ inputs.comment-pr == 'true' && github.event_name == 'pull_request' && steps.run-diffsonar.outputs.markdown-path != '' }}
+      uses: actions/github-script@v7
+      env:
+        MARKDOWN_PATH: ${{ steps.run-diffsonar.outputs.markdown-path }}
+      with:
+        script: |
+          const fs = require('node:fs');
+          const marker = '<!-- diffsonar-review-comment -->';
+          const reportPath = process.env.MARKDOWN_PATH;
+          if (!reportPath || !fs.existsSync(reportPath)) {
+            core.warning('DiffSonar Markdown report not found; skipping PR comment.');
+            return;
+          }
+
+          const body = fs.readFileSync(reportPath, 'utf8').trim();
+          if (!body) {
+            core.warning('DiffSonar Markdown report is empty; skipping PR comment.');
+            return;
+          }
+
+          const { owner, repo } = context.repo;
+          const issueNumber = context.issue.number;
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number: issueNumber,
+            per_page: 100,
+          });
+
+          const existing = comments.find(
+            (item) => typeof item.body === 'string' && item.body.includes(marker),
+          );
+
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner,
+              repo,
+              comment_id: existing.id,
+              body,
+            });
+            core.info(`Updated existing DiffSonar PR comment #${existing.id}.`);
+          } else {
+            const created = await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              body,
+            });
+            core.info(`Created DiffSonar PR comment #${created.data.id}.`);
+          }
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: ${{ inputs.upload-sarif == 'true' && steps.run-diffsonar.outputs.sarif-path != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.run-diffsonar.outputs.sarif-path }}
+        category: 'diffsonar'
+
+    - name: Enforce DiffSonar Gate
+      shell: bash
+      env:
+        DIFFSONAR_EXIT_CODE: ${{ steps.run-diffsonar.outputs.exit-code }}
+      run: |
+        set -euo pipefail
+        if [ "$DIFFSONAR_EXIT_CODE" -ne 0 ]; then
+          echo "DiffSonar check failed with exit code ${DIFFSONAR_EXIT_CODE}." >&2
+          exit "$DIFFSONAR_EXIT_CODE"
+        fi
