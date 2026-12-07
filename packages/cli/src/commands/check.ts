@@ -1,3 +1,5 @@
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import {
   analyzeRepository,
   type DiffTarget,
@@ -5,7 +7,13 @@ import {
   type ReviewReport,
   type RiskSeverity,
 } from '@diffsonar/core';
+import { formatMarkdownReport } from '../formatters/markdown.js';
+import { formatSarifReport } from '../formatters/sarif.js';
 import { formatTerminalReport } from '../formatters/terminal.js';
+
+export type CheckOutputFormat = 'terminal' | 'json' | 'markdown' | 'sarif';
+
+const VALID_FORMATS = new Set<CheckOutputFormat>(['terminal', 'json', 'markdown', 'sarif']);
 
 const SEVERITY_RANK: Record<RiskSeverity, number> = {
   info: 1,
@@ -17,7 +25,10 @@ const SEVERITY_RANK: Record<RiskSeverity, number> = {
 export interface CheckCommandOptions {
   cwd: string;
   target: DiffTarget;
+  format: CheckOutputFormat;
+  /** 保留向后兼容既有测试调用方，恒等于 format === 'json' */
   json: boolean;
+  output?: string;
   failOn?: RiskSeverity;
   noColor: boolean;
 }
@@ -32,7 +43,9 @@ export function parseCheckArgs(args: readonly string[], defaultCwd: string): Che
   let mode: DiffTarget['mode'] = 'working';
   let baseRef: string | undefined;
   let headRef: string | undefined;
-  let json = false;
+  let explicitFormat: CheckOutputFormat | undefined;
+  let hasJsonFlag = false;
+  let output: string | undefined;
   let failOn: RiskSeverity | undefined;
   let noColor = false;
 
@@ -44,7 +57,21 @@ export function parseCheckArgs(args: readonly string[], defaultCwd: string): Che
     if (arg === '--staged' || arg === '--cached') {
       mode = 'staged';
     } else if (arg === '--json') {
-      json = true;
+      hasJsonFlag = true;
+    } else if (arg === '--format') {
+      const next = args[++i] as CheckOutputFormat | undefined;
+      if (!next || !VALID_FORMATS.has(next)) {
+        throw new Error(
+          'Invalid value for --format (expected: terminal | json | markdown | sarif)',
+        );
+      }
+      explicitFormat = next;
+    } else if (arg === '--output' || arg === '-o') {
+      const next = args[++i];
+      if (!next) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      output = next;
     } else if (arg === '--no-color') {
       noColor = true;
     } else if (arg === '--cwd') {
@@ -96,10 +123,20 @@ export function parseCheckArgs(args: readonly string[], defaultCwd: string): Che
     }
   }
 
+  if (hasJsonFlag && explicitFormat && explicitFormat !== 'json') {
+    throw new Error(
+      `Conflicting options: --json cannot be combined with --format ${explicitFormat}`,
+    );
+  }
+
+  const format: CheckOutputFormat = explicitFormat ?? (hasJsonFlag ? 'json' : 'terminal');
+
   return {
     cwd,
     target: { mode, baseRef, headRef },
-    json,
+    format,
+    json: format === 'json',
+    output,
     failOn,
     noColor,
   };
@@ -111,6 +148,35 @@ export function shouldFailGate(report: ReviewReport, failOn: RiskSeverity | unde
   }
   const threshold = SEVERITY_RANK[failOn];
   return report.risks.some((r) => SEVERITY_RANK[r.severity] >= threshold);
+}
+
+/** 按指定输出格式渲染 ReviewReport */
+function renderReport(report: ReviewReport, options: CheckCommandOptions): string {
+  if (options.format === 'json') {
+    return `${JSON.stringify(report, null, 2)}\n`;
+  }
+  if (options.format === 'markdown') {
+    return formatMarkdownReport(report);
+  }
+  if (options.format === 'sarif') {
+    return formatSarifReport(report);
+  }
+  return formatTerminalReport(report, {
+    useColor: options.noColor ? false : undefined,
+  });
+}
+
+/** 自动创建父目录并原子写入 UTF-8 报告文件 */
+async function writeReportAtomically(targetPath: string, content: string): Promise<void> {
+  await mkdir(dirname(targetPath), { recursive: true });
+  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tempPath, content, 'utf8');
+  try {
+    await rename(tempPath, targetPath);
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
 }
 
 export async function runCheckCommand(
@@ -126,14 +192,14 @@ export async function runCheckCommand(
     registry,
   });
 
-  if (options.json) {
-    io.stdout(`${JSON.stringify(report, null, 2)}\n`);
+  const rendered = renderReport(report, options);
+
+  if (options.output) {
+    const resolvedPath = resolve(options.cwd, options.output);
+    await writeReportAtomically(resolvedPath, rendered);
+    io.stderr(`DiffSonar report (${options.format}) written to ${resolvedPath}\n`);
   } else {
-    io.stdout(
-      formatTerminalReport(report, {
-        useColor: options.noColor ? false : undefined,
-      }),
-    );
+    io.stdout(rendered);
   }
 
   return shouldFailGate(report, options.failOn) ? 2 : 0;
