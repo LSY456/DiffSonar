@@ -25,7 +25,7 @@ AI coding agents (**Claude Code, Cursor, Codex, Antigravity**) made writing code
 
 **DiffSonar takes a deterministic-first approach (Zero-LLM required, 100% local, zero telemetry):**
 
-1. **AI Risk Radar (12 Deterministic `DS-*` Rules)** — Tree-sitter AST + Git diff analysis catches deleted assertions, skipped tests, swallowed errors, removed guard clauses, type escapes, leaked secrets, silent dependency changes, and breaking exports with near-zero false positives.
+1. **AI Risk Radar (16 Deterministic `DS-*` Rules)** — Tree-sitter AST + Git diff analysis across **TypeScript / JavaScript, Python, and Go** catches deleted assertions, skipped tests, swallowed errors, removed guard clauses, unimplemented stubs, dead logic, async anti-patterns, SQLi/XSS/unsafe deserialization, type escapes, leaked secrets, silent dependency changes, and breaking exports with near-zero false positives.
 2. **Semantic Noise Folding & Reading Order** — Normalizes AST tokens (ignoring comments/whitespace/trailing commas) to fold formatting, import-reorder, and moved-symbol noise, then sorts the review into: **Risks → Public Contracts → Core Logic → Tests → Docs → Config → Collapsed Noise**.
 3. **Local Blast-Radius Graph** — Combines a single batched `git grep` pass with Tree-sitter AST verification to trace un-updated downstream callers and test coverage in milliseconds—without commenting/string false positives.
 4. **Hardened Local Web Workbench (`diffsonar ui`)** — Dual Dark/Light theme, auto-detected bilingual English / 简体中文 UI, Unified & Split side-by-side diff with syntax & intraline word highlighting, interactive SVG Blast Radius graph, inline comment composer, and **Safe Hunk/Symbol Revert + instant Undo**.
@@ -41,7 +41,7 @@ AI coding agents (**Claude Code, Cursor, Codex, Antigravity**) made writing code
 | `diffx` / `difit` | Yes | — | — | — | — | Clipboard only |
 | `difftastic` | CLI only | Syntax diff | — | — | — | — |
 | LLM PR Reviewers | Cloud | — | Probabilistic | Partial | — | — |
-| **DiffSonar** | **Yes (Zero-CDN)** | **Yes (AST Hash)** | **12 Rules (Zero-LLM)** | **Yes (SVG + CLI)** | **Yes** | **Native MCP + SSE** |
+| **DiffSonar** | **Yes (Zero-CDN)** | **Yes (AST Hash)** | **16 Rules (Zero-LLM)** | **Yes (SVG + CLI)** | **Yes** | **Native MCP + SSE** |
 
 ---
 
@@ -91,9 +91,35 @@ node packages/cli/dist/bin.js check --range main...HEAD --fail-on high --cwd /pa
 
 # Output strict ReviewReport v1 JSON
 node packages/cli/dist/bin.js check --json --cwd /path/to/your-repo
+
+# Export Markdown or SARIF v2.1.0 report to a file
+node packages/cli/dist/bin.js check --range main...HEAD --format markdown -o review.md
+node packages/cli/dist/bin.js check --range main...HEAD --format sarif --output diffsonar.sarif
 ```
 
-### 3. Launch Interactive Local Web Review Workbench (`diffsonar ui`)
+### 3. Local Git Hooks & GitHub Action (`diffsonar hook` & `action.yml`)
+
+Combine local pre-commit checks with automated PR reviews, Job Step Summaries, and GitHub Code Scanning (SARIF v2.1.0):
+
+```bash
+# Install an idempotent pre-commit hook (preserves existing scripts & supports .husky / worktrees)
+npx diffsonar hook install --fail-on high
+
+# Check status or cleanly uninstall only the DiffSonar managed block
+npx diffsonar hook status
+npx diffsonar hook uninstall
+```
+
+```yaml
+# .github/workflows/diffsonar.yml
+- uses: LSY456/DiffSonar@v0.6.0
+  with:
+    fail-on: high
+```
+
+See [docs/github-action.md](./docs/github-action.md) for full `permissions`, inputs/outputs, and `pre-push` hook setup.
+
+### 4. Launch Interactive Local Web Review Workbench (`diffsonar ui`)
 
 ```bash
 node packages/cli/dist/bin.js ui --cwd /path/to/your-repo
@@ -106,7 +132,7 @@ node packages/cli/dist/bin.js ui --cwd /path/to/your-repo
   <em>Local Web Workbench: Semantic Reading Order sidebar, AI Risk Radar findings with one-click AI Fix queuing, and Split side-by-side diff.</em>
 </p>
 
-### 4. Connect Your Coding Agent via MCP (`diffsonar mcp`)
+### 5. Connect Your Coding Agent via MCP (`diffsonar mcp`)
 
 DiffSonar ships with a built-in, zero-dependency **stdio JSON-RPC 2.0 MCP Server** so your coding agent can read your review queue and mark items `ADDRESSED` automatically.
 
@@ -157,13 +183,13 @@ Open `diffsonar ui`, click **`Agent Prompt`** in the top-right bar, select your 
 
 ---
 
-## Deterministic Risk Rules (`DS-*`)
+## Deterministic Risk Rules (16 `DS-*` Rules)
 
 | Category | Rule ID | Default Severity | What It Catches |
 | :--- | :--- | :--- | :--- |
 | Test Integrity | `DS-TEST-001` | `critical` | Deleted or net-reduced `expect`/`assert` calls in a surviving test case |
-| Test Integrity | `DS-TEST-002` | `critical` | Newly added `.skip`, `.only`, `xit`, `@pytest.mark.skip`, `@unittest.skip` |
-| Error Handling | `DS-ERR-001` | `high` | Newly added empty `catch {}`, `except: pass`, or log-only swallowing (`// diffsonar-ignore` supported) |
+| Test Integrity | `DS-TEST-002` | `critical` | Newly added `.skip`, `.only`, `xit`, `@pytest.mark.skip`, `@unittest.skip`, `t.Skip` |
+| Error Handling | `DS-ERR-001` | `high` | Newly added empty `catch {}`, `except: pass`, empty `if err != nil {}`, or log-only swallowing (`// diffsonar-ignore` supported) |
 | Error Handling | `DS-ERR-002` | `high` | Removed defensive `throw` / `raise` guard clauses inside a modified function |
 | Type Safety | `DS-TYPE-001` | `high`/`medium` | Newly added `@ts-ignore`, `@ts-nocheck`, `eslint-disable`, `# type: ignore`, `# noqa` (AST comment-only) |
 | Type Safety | `DS-TYPE-002` | `medium` | Newly added explicit `any`, `as unknown as`, or Python `Any` in non-test code |
@@ -172,7 +198,11 @@ Open `diffsonar ui`, click **`Agent Prompt`** in the top-right bar, select your 
 | Contracts | `DS-API-003` | `info` | Core logic modified (>= 15 lines) with zero associated test changes |
 | Security | `DS-SEC-001` | `critical` | Hardcoded secret keys/tokens or AST-verified `eval()`, `new Function()`, `shell=True`, dynamic `exec()` |
 | Security | `DS-SEC-002` | `medium` | Modifications touching sensitive paths (`.github/workflows`, `migrations`, `auth`, `Dockerfile`, `.env`) |
+| Security | `DS-SEC-003` | `critical` | SQL injection (template/concat/format), DOM XSS sinks (`innerHTML`, `dangerouslySetInnerHTML`), and insecure Python deserialization (`pickle.loads`, unsafe `yaml.load`) |
 | Dependencies | `DS-DEP-001` | `high` | Silent additions/changes to dependencies or scripts in `package.json`, `pyproject.toml`, `requirements*.txt` |
+| Logic | `DS-STUB-001` | `high` | Newly added unimplemented stub functions (`throw new Error("Not implemented")`, `raise NotImplementedError`, `TODO`/`FIXME` + empty/degenerate return) |
+| Logic | `DS-LOGIC-001` | `high` | Newly added constant-condition branches (`if (true)`), tautological self-comparisons (`x === x`), and unreachable statements after `return`/`throw`/`raise` |
+| Async | `DS-ASYNC-001` | `high` | High-risk async anti-patterns: `forEach(async ...)`, `new Promise(async ...)`, and unawaited same-file async function calls |
 
 ### Project Configuration (`.diffsonarrc.json`)
 
@@ -193,11 +223,11 @@ Open `diffsonar ui`, click **`Agent Prompt`** in the top-right bar, select your 
 
 ---
 
-## Architecture & Extending to New Languages (Go / Rust / Java)
+## Architecture & Extending to New Languages (Rust / Java / C#)
 
-DiffSonar uses a **Hexagonal Architecture** where `packages/core` emits a strict `ReviewReport v1` JSON contract, and language support lives in declarative Tree-sitter `.scm` query plugins ([ADR-0002](./docs/adr/0002-declarative-language-plugins.md)):
+DiffSonar uses a **Hexagonal Architecture** where `packages/core` emits a strict `ReviewReport v1` JSON contract, and language support lives in declarative Tree-sitter `.scm` query plugins ([ADR-0002](./docs/adr/0002-declarative-language-plugins.md)). Built-in plugins cover **TypeScript / JavaScript** (`@diffsonar/plugin-ts`), **Python** (`@diffsonar/plugin-python`), and **Go** (`@diffsonar/plugin-go`):
 
-- Want to add **Go, Rust, or Java**? Create `packages/plugin-<lang>` with 4 standard `.scm` query files (`symbols.scm`, `exports.scm`, `calls.scm`, `risks.scm`) and a thin `LanguagePlugin` adapter—zero changes to `packages/core` required!
+- Want to add **Rust, Java, or C#**? Create `packages/plugin-<lang>` with 4 standard `.scm` query files (`symbols.scm`, `exports.scm`, `calls.scm`, `risks.scm`) and a thin `LanguagePlugin` adapter (with optional language hooks)—zero changes to `packages/core` required!
 - See [RFC-001](./docs/RFC-001-master-architecture.md), [SPEC-002](./docs/SPEC-002-risk-rules.md), [ROADMAP](./docs/ROADMAP.md), and [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License

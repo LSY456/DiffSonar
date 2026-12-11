@@ -1,6 +1,6 @@
 {
   "name": "@diffsonar/plugin-ts",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "TypeScript and JavaScript language plugin for DiffSonar.",
   "type": "module",
   "license": "MIT",

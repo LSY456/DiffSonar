@@ -25,7 +25,7 @@ AI 编程助手（**Claude Code、Cursor、Codex、Antigravity**）让写代码�
 
 **DiffSonar 坚持「确定性静态分析优先（Zero-LLM 即可完整运行、纯本地零上传）」：**
 
-1. **AI 风险雷达（12 条确定性 `DS-*` 规则）**：基于 Tree-sitter AST 与 Git Diff，毫秒级拦截删断言、跳测试、吞异常、删守卫、类型逃逸、凭据/高危执行、暗改依赖与破坏性契约变更。
+1. **AI 风险雷达（16 条确定性 `DS-*` 规则）**：基于 Tree-sitter AST 与 Git Diff，原生支持 **TypeScript / JavaScript、Python 与 Go**，毫秒级拦截删断言、跳测试、吞异常、删守卫、未实现占位、死逻辑、异步反模式、SQLi/XSS/不安全反序列化、类型逃逸、凭据/高危执行、暗改依赖与破坏性契约变更。
 2. **语义噪音折叠与阅读导游**：通过 AST 归一化哈希（剔除注释/空白/尾逗号）识别纯格式化、Import 重排与函数搬家，将审查列表按 **风险 → 公共契约 → 核心逻辑 → 测试 → 文档 → 配置 → 默认折叠噪音** 重排。
 3. **局部 Blast Radius 影响面图谱**：采用「单次批量 `git grep` 预筛 → Tree-sitter AST 二次核验」两阶段漏斗，毫秒级找出未更新的下游调用方与关联测试，杜绝注释/字符串同名误报。
 4. **加固型本地交互审查台（`diffsonar ui`）**：深/浅双主题、中英双语界面自动识别与一键切换、Unified & Split 并排视图、零依赖语法高亮与行内词级 Diff、交互式 SVG 影响面图谱、行内评论编辑器、以及 **单 Hunk/函数精准回滚 + 一键 Undo**。
@@ -69,9 +69,35 @@ node packages/cli/dist/bin.js --demo
 
 # 终端体检 + CI 门禁（命中高危返回退出码 2）
 node packages/cli/dist/bin.js check --fail-on high --cwd <目标仓库路径>
+
+# 导出 Markdown 审查报告或 SARIF v2.1.0 报告到文件
+node packages/cli/dist/bin.js check --range main...HEAD --format markdown -o review.md
+node packages/cli/dist/bin.js check --range main...HEAD --format sarif --output diffsonar.sarif
 ```
 
-### 2. 启动本地交互式 Web 审查台（`diffsonar ui`）
+### 2. 本地 Git Hooks 与 GitHub Action（`diffsonar hook` & `action.yml`）
+
+通过「本地提交前拦截 + PR 远端门禁」建立双层防线，支持自动 PR 评论、Job Step Summary 与 GitHub Code Scanning（SARIF v2.1.0）：
+
+```bash
+# 安装幂等 pre-commit hook（保留原有脚本，兼容 .husky / core.hooksPath 与 git worktree）
+npx diffsonar hook install --fail-on high
+
+# 查看安装状态或仅卸载 DiffSonar 受管块
+npx diffsonar hook status
+npx diffsonar hook uninstall
+```
+
+```yaml
+# .github/workflows/diffsonar.yml
+- uses: LSY456/DiffSonar@v0.6.0
+  with:
+    fail-on: high
+```
+
+完整权限配置、输入输出参数及 `pre-push` 钩子说明见 [docs/github-action.md](./docs/github-action.md)。
+
+### 3. 启动本地交互式 Web 审查台（`diffsonar ui`）
 
 ```bash
 # 严格绑定 127.0.0.1 + 一次性 Bearer Token
@@ -84,7 +110,7 @@ node packages/cli/dist/bin.js ui --cwd <目标仓库路径>
   <em>本地 Web 审查台：左侧语义阅读导游、顶部 AI 风险雷达（支持一键加入待修队列）与右侧 Split 并排代码对比。</em>
 </p>
 
-### 3. 接入 MCP 客户端（全自动双向修复闭环）
+### 4. 接入 MCP 客户端（全自动双向修复闭环）
 
 DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI 编程工具读取配置后自动拉起通信，无需手动常驻终端服务。
 
@@ -137,10 +163,42 @@ DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI
 
 ---
 
+## 确定性风险规则一览（16 条 `DS-*` 规则）
+
+| 分类 | 规则 ID | 默认级别 | 拦截内容 |
+| :--- | :--- | :--- | :--- |
+| 测试完整性 | `DS-TEST-001` | `critical` | 存留测试用例中删除或净减少 `expect`/`assert` 断言 |
+| 测试完整性 | `DS-TEST-002` | `critical` | 新增 `.skip`、`.only`、`xit`、`@pytest.mark.skip`、`@unittest.skip`、`t.Skip` |
+| 异常处理 | `DS-ERR-001` | `high` | 新增空 `catch {}`、`except: pass`、空 `if err != nil {}` 或仅打日志吞异常（支持 `// diffsonar-ignore`） |
+| 异常处理 | `DS-ERR-002` | `high` | 修改函数时删除防御性 `throw` / `raise` 守卫语句 |
+| 类型安全 | `DS-TYPE-001` | `high`/`medium` | 新增 `@ts-ignore`、`@ts-nocheck`、`eslint-disable`、`# type: ignore`、`# noqa`（仅 AST 注释节点） |
+| 类型安全 | `DS-TYPE-002` | `medium` | 非测试代码中新增显式 `any`、`as unknown as` 或 Python `Any` |
+| 公共契约 | `DS-API-001` | `critical` | 导出符号签名变更/删除且存在**未更新的下游调用方** |
+| 公共契约 | `DS-API-002` | `high` | 公共导出符号被移除或重命名且无 re-export |
+| 公共契约 | `DS-API-003` | `info` | 核心逻辑修改（>= 15 行）但零关联测试变更 |
+| 安全 | `DS-SEC-001` | `critical` | 硬编码密钥/Token 或 AST 核验的 `eval()`、`new Function()`、`shell=True`、动态 `exec()` |
+| 安全 | `DS-SEC-002` | `medium` | 触及敏感路径（`.github/workflows`、`migrations`、`auth`、`Dockerfile`、`.env`） |
+| 安全 | `DS-SEC-003` | `critical` | SQL 注入（字符串拼接/模板/格式化）、DOM XSS 汇点（`innerHTML`、`dangerouslySetInnerHTML`）与不安全 Python 反序列化（`pickle.loads`、不安全 `yaml.load`） |
+| 依赖审计 | `DS-DEP-001` | `high` | 静默增改 `package.json`、`pyproject.toml`、`requirements*.txt` 中的依赖或脚本 |
+| 逻辑缺陷 | `DS-STUB-001` | `high` | 新增未实现占位函数（`throw new Error("Not implemented")`、`raise NotImplementedError`、`TODO`/`FIXME` + 空或退化返回） |
+| 逻辑缺陷 | `DS-LOGIC-001` | `high` | 新增常量条件分支（`if (true)`）、自比较恒真/恒假表达式（`x === x`）与 `return`/`throw`/`raise` 后的不可达代码 |
+| 异步安全 | `DS-ASYNC-001` | `high` | 高风险异步反模式：`forEach(async ...)`、`new Promise(async ...)` 及同文件未 `await` 的 async 函数调用 |
+
+---
+
+## 架构与多语言扩展（Rust / Java / C#）
+
+DiffSonar 采用**六边形架构**：`packages/core` 输出严格的 `ReviewReport v1` 数据契约，语言支持以声明式 Tree-sitter `.scm` 查询插件解耦（[ADR-0002](./docs/adr/0002-declarative-language-plugins.md)）。目前已内置 **TypeScript / JavaScript**（`@diffsonar/plugin-ts`）、**Python**（`@diffsonar/plugin-python`）与 **Go**（`@diffsonar/plugin-go`）三大语言插件：
+
+- 扩展 **Rust、Java 或 C#** 只需新增 `packages/plugin-<lang>`，提供 4 份标准 `.scm` 查询文件（`symbols.scm`、`exports.scm`、`calls.scm`、`risks.scm`）与轻量 `LanguagePlugin` 适配器（及可选语言钩子），无需改动 `packages/core`。
+
+---
+
 ## 核心规范与设计文档
 
 - [RFC-001: 主技术架构与 `ReviewReport v1` 数据契约](./docs/RFC-001-master-architecture.md)
-- [SPEC-002: 12 条确定性 AI 风险规则规范](./docs/SPEC-002-risk-rules.md)
+- [SPEC-002: 确定性 AI 风险规则规范](./docs/SPEC-002-risk-rules.md)
+- [GitHub Action & Git Hooks 集成指南](./docs/github-action.md)
 - [BENCHMARK: 可复现性能与精准度基准报告](./docs/BENCHMARK.md)
 - [ROADMAP: 项目路线图](./docs/ROADMAP.md)
 - [ADR-0001](./docs/adr/0001-typescript-core-and-rust-boundary.md) & [ADR-0002: 声明式 `.scm` 多语言插件架构](./docs/adr/0002-declarative-language-plugins.md)
