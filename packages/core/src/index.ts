@@ -6,10 +6,23 @@ export {
 } from './analyzer.js';
 
 export {
+  DiskAstIndexCache,
+  type DiskAstIndexCacheOptions,
+  type SerializedFileAstIndex,
+  type SerializedGoImport,
+  type SerializedImportBinding,
+} from './blast/ast-cache.js';
+
+export {
   type BlastRadiusResult,
   type ComputeBlastRadiusOptions,
   computeBlastRadius,
 } from './blast/indexer.js';
+
+export {
+  stripJsonCommentsAndTrailingCommas,
+  WorkspaceModuleResolver,
+} from './blast/workspace-resolver.js';
 
 export {
   type DiffSonarConfig,
