@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { analyzeRepository, runGit } from '@diffsonar/core';
@@ -370,6 +370,331 @@ describe('局部 Blast Radius 影响面反查、DS-API-001 与 .diffsonarrc.json
       expect(invoiceCallers).toHaveLength(1);
       expect(invoiceCallers[0]?.line).toBe(4);
       expect(invoiceCallers[0]?.edgeType).toBe('calls');
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tsconfig.json paths 别名消歧：@/pricing 命中 verified + DS-API-001，@/other 同名函数被过滤', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-tsconfig-paths-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'src'), { recursive: true });
+
+      await writeFile(
+        join(repoDir, 'tsconfig.json'),
+        JSON.stringify(
+          {
+            compilerOptions: {
+              baseUrl: '.',
+              paths: {
+                '@/*': ['src/*'],
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculateTotal(base: number): number {\n  return base * 1.1;\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'other.ts'),
+        'export function calculateTotal(base: number): number {\n  return base * 2;\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'checkout.ts'),
+        "import { calculateTotal } from '@/pricing';\nexport const runCheckout = () => calculateTotal(100);\n",
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'other-consumer.ts'),
+        "import { calculateTotal } from '@/other';\nexport const runOther = () => calculateTotal(50);\n",
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculateTotal(base: number, taxRate: number): number {\n  return base * (1 + taxRate);\n}\n',
+        'utf8',
+      );
+
+      const report = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+      });
+
+      const callerFiles = report.blastRadius.nodes
+        .filter((n) => n.nodeType !== 'changed_symbol')
+        .map((n) => n.filePath);
+
+      expect(callerFiles).toContain('src/checkout.ts');
+      expect(callerFiles).not.toContain('src/other-consumer.ts');
+
+      const apiRisk = report.risks.find((r) => r.ruleId === 'DS-API-001');
+      expect(apiRisk?.severity).toBe('critical');
+      const affectedCallers = apiRisk?.evidence.affectedCallers ?? [];
+      const checkoutCaller = affectedCallers.find((c) => c.filePath === 'src/checkout.ts');
+      expect(checkoutCaller).toBeDefined();
+      expect(checkoutCaller?.confidence).toBe('verified');
+      expect(affectedCallers.some((c) => c.filePath === 'src/other-consumer.ts')).toBe(false);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Monorepo Workspace 跨包 + barrel 重导出：@acme/core 经 index.ts 重导出 billing.ts 命中 verified + DS-API-001', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-workspace-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'packages', 'core', 'src'), { recursive: true });
+      await mkdir(join(repoDir, 'packages', 'app', 'src'), { recursive: true });
+
+      await writeFile(
+        join(repoDir, 'package.json'),
+        JSON.stringify(
+          {
+            name: 'acme-monorepo',
+            private: true,
+            workspaces: ['packages/*'],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'packages', 'core', 'package.json'),
+        JSON.stringify(
+          {
+            name: '@acme/core',
+            version: '1.0.0',
+            main: './dist/index.js',
+            exports: {
+              '.': './dist/index.js',
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'packages', 'core', 'src', 'billing.ts'),
+        'export function computeInvoice(amount: number): number {\n  return amount * 1.05;\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'packages', 'core', 'src', 'index.ts'),
+        "export { computeInvoice } from './billing.js';\n",
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'packages', 'app', 'package.json'),
+        JSON.stringify({ name: '@acme/app', version: '1.0.0' }, null, 2),
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'packages', 'app', 'src', 'checkout.ts'),
+        "import { computeInvoice } from '@acme/core';\nexport const billOrder = () => computeInvoice(250);\n",
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      await writeFile(
+        join(repoDir, 'packages', 'core', 'src', 'billing.ts'),
+        'export function computeInvoice(amount: number, region: string): number {\n  return region === "US" ? amount * 1.08 : amount * 1.05;\n}\n',
+        'utf8',
+      );
+
+      const report = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+      });
+
+      const callerFiles = report.blastRadius.nodes
+        .filter((n) => n.nodeType !== 'changed_symbol')
+        .map((n) => n.filePath);
+      expect(callerFiles).toContain('packages/app/src/checkout.ts');
+
+      const apiRisk = report.risks.find((r) => r.ruleId === 'DS-API-001');
+      expect(apiRisk?.severity).toBe('critical');
+      const checkoutCaller = (apiRisk?.evidence.affectedCallers ?? []).find(
+        (c) => c.filePath === 'packages/app/src/checkout.ts',
+      );
+      expect(checkoutCaller).toBeDefined();
+      expect(checkoutCaller?.confidence).toBe('verified');
+      expect(checkoutCaller?.updatedInDiff).toBe(false);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Go go.mod 跨包消歧：billing/calc.go 签名变更命中 checkout/run.go 并过滤 other/run.go 跨包同名调用', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-go-mod-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'billing'), { recursive: true });
+      await mkdir(join(repoDir, 'checkout'), { recursive: true });
+      await mkdir(join(repoDir, 'legacy'), { recursive: true });
+      await mkdir(join(repoDir, 'other'), { recursive: true });
+
+      await writeFile(join(repoDir, 'go.mod'), 'module example.com/shop\n\ngo 1.22\n', 'utf8');
+      await writeFile(
+        join(repoDir, 'billing', 'calc.go'),
+        'package billing\n\nfunc ComputeTax(amount int) int {\n\treturn amount / 10\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'legacy', 'calc.go'),
+        'package legacy\n\nfunc ComputeTax(amount int) int {\n\treturn amount / 20\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'checkout', 'run.go'),
+        [
+          'package checkout',
+          '',
+          'import "example.com/shop/billing"',
+          '',
+          'func RunCheckout(amount int) int {',
+          '\treturn billing.ComputeTax(amount)',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'other', 'run.go'),
+        [
+          'package other',
+          '',
+          'import "example.com/shop/legacy"',
+          '',
+          'func RunOther(amount int) int {',
+          '\treturn legacy.ComputeTax(amount)',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      await writeFile(
+        join(repoDir, 'billing', 'calc.go'),
+        'package billing\n\nfunc ComputeTax(amount int, rate int) int {\n\treturn (amount * rate) / 100\n}\n',
+        'utf8',
+      );
+
+      const report = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+      });
+
+      const callerFiles = report.blastRadius.nodes
+        .filter((n) => n.nodeType !== 'changed_symbol')
+        .map((n) => n.filePath);
+
+      expect(callerFiles).toContain('checkout/run.go');
+      expect(callerFiles).not.toContain('other/run.go');
+
+      const apiRisk = report.risks.find((r) => r.ruleId === 'DS-API-001');
+      expect(apiRisk?.severity).toBe('critical');
+      const affectedCallers = apiRisk?.evidence.affectedCallers ?? [];
+      const checkoutCaller = affectedCallers.find((c) => c.filePath === 'checkout/run.go');
+      expect(checkoutCaller).toBeDefined();
+      expect(checkoutCaller?.confidence).toBe('verified');
+      expect(affectedCallers.some((c) => c.filePath === 'other/run.go')).toBe(false);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('磁盘 AST 缓存端到端验证：生成 .git/diffsonar-ast-cache.json、不污染 git status 且两次结果一致', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-disk-cache-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await mkdir(join(repoDir, 'src'), { recursive: true });
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculatePrice(base: number): number {\n  return base * 1.1;\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'src', 'invoice.ts'),
+        "import { calculatePrice } from './pricing.js';\nexport const invoiceTotal = () => calculatePrice(200);\n",
+        'utf8',
+      );
+
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: baseline']);
+
+      await writeFile(
+        join(repoDir, 'src', 'pricing.ts'),
+        'export function calculatePrice(base: number, taxRate: number): number {\n  return base * (1 + taxRate);\n}\n',
+        'utf8',
+      );
+
+      const registry = createDefaultRegistry();
+      const firstReport = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry,
+      });
+
+      const cacheRaw = await readFile(join(repoDir, '.git', 'diffsonar-ast-cache.json'), 'utf8');
+      const cacheJson = JSON.parse(cacheRaw) as {
+        schemaVersion: number;
+        entries: Record<string, unknown>;
+      };
+      expect(cacheJson.schemaVersion).toBe(1);
+      expect(Object.keys(cacheJson.entries)).toContain('src/invoice.ts');
+
+      const statusResult = await runGit(repoDir, ['status', '--short']);
+      const statusLines = statusResult.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      expect(statusLines).toEqual(['M src/pricing.ts']);
+
+      const secondReport = await analyzeRepository({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry,
+      });
+
+      expect(secondReport.blastRadius).toEqual(firstReport.blastRadius);
+      expect(secondReport.risks).toEqual(firstReport.risks);
+      expect(secondReport.files).toEqual(firstReport.files);
+      expect(secondReport.readingGroups).toEqual(firstReport.readingGroups);
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }

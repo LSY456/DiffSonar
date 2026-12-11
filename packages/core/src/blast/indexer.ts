@@ -13,6 +13,13 @@ import { runGit } from '../git/adapter.js';
 import { normalizeGitPath } from '../git/diff-parser.js';
 import type { ParsedDocument, TreeSitterRuntime } from '../parser/tree-sitter.js';
 import type { LanguageRegistry } from '../plugin/types.js';
+import {
+  DiskAstIndexCache,
+  type SerializedFileAstIndex,
+  type SerializedGoImport,
+  type SerializedImportBinding,
+} from './ast-cache.js';
+import { WorkspaceModuleResolver } from './workspace-resolver.js';
 
 /** 不值得做全仓检索的过短或极高频通用符号名，避免产生大量无意义候选 */
 const SKIPPED_SYMBOL_NAMES = new Set([
@@ -43,7 +50,12 @@ const SKIPPED_AST_NODE_TYPES = new Set([
 ]);
 
 /** 视为有效标识符的 AST 节点类型 */
-const IDENTIFIER_AST_NODE_TYPES = new Set(['identifier', 'type_identifier', 'property_identifier']);
+const IDENTIFIER_AST_NODE_TYPES = new Set([
+  'identifier',
+  'type_identifier',
+  'property_identifier',
+  'field_identifier',
+]);
 
 /** 边类型排序权重：真实调用/单测优先于普通引用与导入声明 */
 const EDGE_TYPE_PRIORITY: Record<CallerRef['edgeType'], number> = {
@@ -69,6 +81,8 @@ export interface ComputeBlastRadiusOptions {
   registry: LanguageRegistry;
   runtime: TreeSitterRuntime;
   maxCandidateFiles?: number;
+  /** 是否启用仓库 `.git/diffsonar-ast-cache.json` 磁盘 AST 索引缓存（默认 `true`） */
+  enableDiskCache?: boolean;
 }
 
 interface TargetSymbol {
@@ -110,6 +124,7 @@ interface FileAstIndex {
   importsByLine: Map<number, Set<string>>;
   identifierLines: Map<string, Set<number>>;
   imports: ImportBinding[];
+  goImports: readonly SerializedGoImport[];
   lines: string[];
 }
 
@@ -151,7 +166,7 @@ function collectTsImportBindings(node: Node, out: ImportBinding[]): void {
     return;
   }
   const specifier = stripQuotes(sourceNode.text);
-  if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
+  if (!specifier) {
     return;
   }
 
@@ -297,6 +312,168 @@ function collectPythonImportBindings(node: Node, out: ImportBinding[]): void {
   }
 }
 
+/** 根据 Go import 路径推导默认包名（兼容 `/v2` 等主版本后缀） */
+function inferGoDefaultPackageName(importPath: string): string {
+  const segments = importPath.split('/').filter(Boolean);
+  if (segments.length === 0) {
+    return '';
+  }
+  const last = segments[segments.length - 1] ?? '';
+  if (/^v\d+$/.test(last) && segments.length >= 2) {
+    return segments[segments.length - 2] ?? last;
+  }
+  return last;
+}
+
+/**
+ * 从 Go AST 根节点提取所有 `import_spec` 导入绑定。
+ * 支持显式别名、`.` 点导入、`_` 忽略导入及默认包名推导（兼容 `/v2` 等后缀）。
+ */
+function collectGoImportBindings(rootNode: Node): SerializedGoImport[] {
+  const goImports: SerializedGoImport[] = [];
+  if (rootNode.type !== 'source_file') {
+    return goImports;
+  }
+
+  const stack: Node[] = [];
+  for (let i = rootNode.childCount - 1; i >= 0; i -= 1) {
+    const child = rootNode.child(i);
+    if (child?.type === 'import_declaration') {
+      stack.push(child);
+    }
+  }
+
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur) {
+      continue;
+    }
+
+    if (cur.type === 'import_spec') {
+      const pathNode = cur.childForFieldName('path');
+      if (!pathNode) {
+        continue;
+      }
+      const importPath = stripQuotes(pathNode.text);
+      if (!importPath) {
+        continue;
+      }
+
+      const nameNode = cur.childForFieldName('name');
+      const explicitName = nameNode?.text.trim() ?? '';
+      if (explicitName === '.') {
+        goImports.push({ alias: '.', importPath, isDot: true });
+      } else if (explicitName === '_') {
+        goImports.push({ alias: '_', importPath, isDot: false });
+      } else if (explicitName) {
+        goImports.push({ alias: explicitName, importPath, isDot: false });
+      } else {
+        goImports.push({
+          alias: inferGoDefaultPackageName(importPath),
+          importPath,
+          isDot: false,
+        });
+      }
+      continue;
+    }
+
+    for (let i = cur.childCount - 1; i >= 0; i -= 1) {
+      const child = cur.child(i);
+      if (child) {
+        stack.push(child);
+      }
+    }
+  }
+
+  return goImports;
+}
+
+function serializeLineToSymbolsMap(
+  map: ReadonlyMap<number, ReadonlySet<string>>,
+): Record<string, number[]> {
+  const result: Record<string, number[]> = {};
+  for (const [line, symbols] of map) {
+    for (const symbol of symbols) {
+      let lines = result[symbol];
+      if (!lines) {
+        lines = [];
+        result[symbol] = lines;
+      }
+      lines.push(line);
+    }
+  }
+  return result;
+}
+
+function deserializeSymbolsToLineMap(
+  record: Readonly<Record<string, readonly number[]>>,
+): Map<number, Set<string>> {
+  const map = new Map<number, Set<string>>();
+  for (const [symbol, lines] of Object.entries(record)) {
+    if (!Array.isArray(lines)) {
+      continue;
+    }
+    for (const line of lines) {
+      addToSetMap(map, line, symbol);
+    }
+  }
+  return map;
+}
+
+function serializeFileAstIndex(index: FileAstIndex): SerializedFileAstIndex {
+  const identifierLines: Record<string, number[]> = {};
+  for (const [name, lines] of index.identifierLines) {
+    identifierLines[name] = [...lines];
+  }
+
+  const imports: SerializedImportBinding[] = index.imports.map((item) => ({
+    localName: item.localName,
+    importedName: item.importedName,
+    specifier: item.specifier,
+    isNamespace: item.isNamespace,
+    pythonDots: item.pythonDots,
+  }));
+
+  const serialized: SerializedFileAstIndex = {
+    callLines: serializeLineToSymbolsMap(index.callsByLine),
+    importLines: serializeLineToSymbolsMap(index.importsByLine),
+    identifierLines,
+    imports,
+  };
+
+  if (index.goImports.length > 0) {
+    serialized.goImports = [...index.goImports];
+  }
+
+  return serialized;
+}
+
+function deserializeFileAstIndex(serialized: SerializedFileAstIndex): FileAstIndex {
+  const identifierLines = new Map<string, Set<number>>();
+  for (const [name, lines] of Object.entries(serialized.identifierLines)) {
+    if (Array.isArray(lines)) {
+      identifierLines.set(name, new Set(lines));
+    }
+  }
+
+  const imports: ImportBinding[] = serialized.imports.map((item) => ({
+    localName: item.localName,
+    importedName: item.importedName,
+    specifier: item.specifier,
+    isNamespace: item.isNamespace,
+    pythonDots: item.pythonDots,
+  }));
+
+  return {
+    callsByLine: deserializeSymbolsToLineMap(serialized.callLines),
+    importsByLine: deserializeSymbolsToLineMap(serialized.importLines),
+    identifierLines,
+    imports,
+    goImports: serialized.goImports ? [...serialized.goImports] : [],
+    lines: [],
+  };
+}
+
 /**
  * 为已解析的候选文件一次性构建 FileAstIndex：
  * - 单次 queryCaptures('calls') 建立 callsByLine / importsByLine 索引
@@ -307,6 +484,7 @@ function buildFileAstIndex(doc: ParsedDocument, sourceContent: string): FileAstI
   const importsByLine = new Map<number, Set<string>>();
   const identifierLines = new Map<string, Set<number>>();
   const imports: ImportBinding[] = [];
+  const goImports = collectGoImportBindings(doc.rootNode);
 
   for (const capture of doc.queryCaptures('calls')) {
     const symbolName = capture.node.text.trim();
@@ -361,6 +539,7 @@ function buildFileAstIndex(doc: ParsedDocument, sourceContent: string): FileAstI
     importsByLine,
     identifierLines,
     imports,
+    goImports,
     lines: sourceContent.replace(/\r\n/g, '\n').split('\n'),
   };
 }
@@ -435,7 +614,7 @@ function parseReExportsFromContent(filePath: string, content: string): ReExportE
   for (const match of stripped.matchAll(namedReExportPattern)) {
     const rawClause = match[1];
     const specifier = match[2]?.trim();
-    if (!rawClause || !specifier || (!specifier.startsWith('./') && !specifier.startsWith('../'))) {
+    if (!rawClause || !specifier) {
       continue;
     }
 
@@ -458,7 +637,7 @@ function parseReExportsFromContent(filePath: string, content: string): ReExportE
   const starReExportPattern = /\bexport\s+\*\s+from\s*['"]([^'"]+)['"]/g;
   for (const match of stripped.matchAll(starReExportPattern)) {
     const specifier = match[1]?.trim();
-    if (!specifier || (!specifier.startsWith('./') && !specifier.startsWith('../'))) {
+    if (!specifier) {
       continue;
     }
     entries.push({
@@ -561,11 +740,14 @@ class LocalModuleResolver {
   private readonly fileExistsCache = new Map<string, boolean>();
   private readonly resolveCache = new Map<string, string | null>();
   private readonly barrelCache = new Map<string, ReExportEntry[]>();
+  private readonly workspaceResolver: WorkspaceModuleResolver;
 
   constructor(
     private readonly repoRoot: string,
     private readonly knownFilePaths: ReadonlySet<string>,
-  ) {}
+  ) {
+    this.workspaceResolver = new WorkspaceModuleResolver(repoRoot);
+  }
 
   private async fileExists(repoRelativePath: string): Promise<boolean> {
     if (this.knownFilePaths.has(repoRelativePath)) {
@@ -603,17 +785,31 @@ class LocalModuleResolver {
     let candidates: string[];
     if (isPython) {
       candidates = buildPythonResolveCandidates(fromFilePath, specifier, pythonDots);
-    } else {
-      if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
-        this.resolveCache.set(cacheKey, null);
-        return null;
-      }
+    } else if (specifier.startsWith('./') || specifier.startsWith('../')) {
       const rawResolved = posix.normalize(posix.join(posix.dirname(fromFilePath), specifier));
       if (rawResolved.startsWith('..')) {
         this.resolveCache.set(cacheKey, null);
         return null;
       }
       candidates = buildTsResolveCandidates(rawResolved);
+    } else {
+      const tsConfigPrefixes = await this.workspaceResolver.resolveTsConfigCandidates(
+        fromFilePath,
+        specifier,
+      );
+      const workspacePrefixes =
+        await this.workspaceResolver.resolveWorkspacePackageCandidates(specifier);
+      const uniquePrefixes = [...new Set([...tsConfigPrefixes, ...workspacePrefixes])];
+      if (uniquePrefixes.length === 0) {
+        this.resolveCache.set(cacheKey, null);
+        return null;
+      }
+      candidates = [];
+      for (const prefix of uniquePrefixes) {
+        for (const expanded of buildTsResolveCandidates(prefix)) {
+          candidates.push(expanded);
+        }
+      }
     }
 
     for (const candidate of candidates) {
@@ -718,9 +914,20 @@ class LocalModuleResolver {
     astIndex: FileAstIndex | undefined,
     targetFilePath: string,
     targetSymbolName: string,
+    hitSnippets: readonly string[] = [],
   ): Promise<BindingResolution> {
     if (candidateFilePath === targetFilePath) {
       return { status: 'verified', localAliases: [] };
+    }
+
+    if (candidateFilePath.endsWith('.go') && targetFilePath.endsWith('.go')) {
+      return this.resolveGoCandidateBinding(
+        candidateFilePath,
+        astIndex,
+        targetFilePath,
+        targetSymbolName,
+        hitSnippets,
+      );
     }
 
     if (!astIndex || astIndex.imports.length === 0) {
@@ -791,6 +998,63 @@ class LocalModuleResolver {
       if (matchesTarget) {
         return { status: 'verified', localAliases: [] };
       }
+    }
+
+    return { status: 'name_only', localAliases: [] };
+  }
+
+  /**
+   * Go 同包/跨包消歧：
+   * - 同目录 -> verified
+   * - 跨目录且存在解析到 targetDir 的 import -> verified
+   * - 跨目录无指向 targetDir 的 import，但存在指向仓库内其他目录的 import 或显式调用 `${alias}.${symbol}` -> excluded
+   * - 其余回退 name_only
+   */
+  private async resolveGoCandidateBinding(
+    candidateFilePath: string,
+    astIndex: FileAstIndex | undefined,
+    targetFilePath: string,
+    targetSymbolName: string,
+    hitSnippets: readonly string[],
+  ): Promise<BindingResolution> {
+    const candidateDir = posix.dirname(candidateFilePath);
+    const targetDir = posix.dirname(targetFilePath);
+    if (candidateDir === targetDir) {
+      return { status: 'verified', localAliases: [] };
+    }
+
+    if (!astIndex || astIndex.goImports.length === 0) {
+      return { status: 'name_only', localAliases: [] };
+    }
+
+    let hasOtherRepoImport = false;
+    let hasOtherQualifiedCall = false;
+
+    for (const imp of astIndex.goImports) {
+      if (imp.alias === '_') {
+        continue;
+      }
+      const resolvedDir = await this.workspaceResolver.resolveGoImportToDir(
+        candidateFilePath,
+        imp.importPath,
+      );
+      if (resolvedDir === targetDir) {
+        return { status: 'verified', localAliases: [] };
+      }
+      if (resolvedDir !== null) {
+        hasOtherRepoImport = true;
+      }
+      if (
+        !imp.isDot &&
+        imp.alias &&
+        hitSnippets.some((snippet) => snippet.includes(`${imp.alias}.${targetSymbolName}`))
+      ) {
+        hasOtherQualifiedCall = true;
+      }
+    }
+
+    if (hasOtherRepoImport || hasOtherQualifiedCall) {
+      return { status: 'excluded', localAliases: [] };
     }
 
     return { status: 'name_only', localAliases: [] };
@@ -969,7 +1233,10 @@ export async function computeBlastRadius(
     hitsBySymbol.set(target.symbolKey, filteredHits);
   }
 
-  // 3. 第二阶段：为每个候选文件构建一次 FileAstIndex 并立即释放 WASM AST 内存
+  // 3. 第二阶段：为每个候选文件构建一次 FileAstIndex（优先复用磁盘缓存）并立即释放 WASM AST 内存
+  const diskCache = await DiskAstIndexCache.open(options.repoRoot, {
+    enabled: options.enableDiskCache ?? true,
+  });
   const astIndexByFile = new Map<string, FileAstIndex>();
   for (const filePath of candidateFilesToParse) {
     const plugin = options.registry.resolveForFile(filePath);
@@ -984,15 +1251,29 @@ export async function computeBlastRadius(
       if (!info.isFile() || info.size > MAX_CANDIDATE_FILE_BYTES) {
         continue;
       }
+      const cached = diskCache.get(filePath, info.mtimeMs, info.size, plugin.id);
+      if (cached) {
+        astIndexByFile.set(filePath, deserializeFileAstIndex(cached));
+        continue;
+      }
       const content = await readFile(fullPath, 'utf8');
       doc = await options.runtime.parse(plugin, content);
-      astIndexByFile.set(filePath, buildFileAstIndex(doc, content));
+      const builtIndex = buildFileAstIndex(doc, content);
+      astIndexByFile.set(filePath, builtIndex);
+      diskCache.set(
+        filePath,
+        info.mtimeMs,
+        info.size,
+        plugin.id,
+        serializeFileAstIndex(builtIndex),
+      );
     } catch {
       // diffsonar-ignore: 候选文件在分析间隙可能被删除或不可读，跳过不影响其余文件
     } finally {
       doc?.dispose();
     }
   }
+  await diskCache.flush();
 
   // 4. 第三阶段：结合 import/barrel 绑定消歧核验命中，并组装影响面图谱
   const resolver = new LocalModuleResolver(options.repoRoot, changedFileSet);
@@ -1021,11 +1302,13 @@ export async function computeBlastRadius(
 
       let binding = bindingCacheForTarget.get(hit.filePath);
       if (!binding) {
+        const fileSnippets = hits.filter((h) => h.filePath === hit.filePath).map((h) => h.snippet);
         binding = await resolver.resolveCandidateBinding(
           hit.filePath,
           astIndex,
           target.unit.filePath,
           target.unit.name,
+          fileSnippets,
         );
         bindingCacheForTarget.set(hit.filePath, binding);
       }
@@ -1066,6 +1349,14 @@ export async function computeBlastRadius(
       // 若文件使用别名导入（如 `import { foo as bar }`），补全别名在文件中的真实调用行
       if (astIndex && binding.localAliases.length > 0 && !aliasScannedFiles.has(hit.filePath)) {
         aliasScannedFiles.add(hit.filePath);
+        if (astIndex.lines.length === 0) {
+          try {
+            const raw = await readFile(join(options.repoRoot, hit.filePath), 'utf8');
+            astIndex.lines = raw.replace(/\r\n/g, '\n').split('\n');
+          } catch {
+            // diffsonar-ignore: 磁盘缓存命中但源码行懒加载失败时退化为空片段
+          }
+        }
         for (const alias of binding.localAliases) {
           for (const [line, calledNames] of astIndex.callsByLine) {
             if (!calledNames.has(alias)) {
