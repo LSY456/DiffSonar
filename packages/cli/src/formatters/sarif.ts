@@ -1,4 +1,5 @@
 import type { ReviewReport, RiskFinding, RiskSeverity } from '@diffsonar/core';
+import { CLI_VERSION } from '../version.js';
 
 const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
 const SARIF_VERSION = '2.1.0';
@@ -149,7 +150,7 @@ function buildSarifRules(risks: readonly RiskFinding[]): SarifReportingDescripto
 }
 
 /** 将 ReviewReport 格式化为 GitHub Code Scanning 兼容的 SARIF v2.1.0 JSON 字符串 */
-export function formatSarifReport(report: ReviewReport, toolVersion = '0.5.0'): string {
+export function formatSarifReport(report: ReviewReport, toolVersion = CLI_VERSION): string {
   const rules = buildSarifRules(report.risks);
   const results: SarifResult[] = [];
 

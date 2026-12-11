@@ -3,6 +3,27 @@
 All notable changes to **DiffSonar** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- **Blast Radius Accuracy & O(1) AST Indexing (`@diffsonar/core`)**:
+  - Introduced per-file `FileAstIndex` caching to eliminate redundant AST walks during blast-radius resolution.
+  - Added TS/JS relative import path resolution, Python import binding disambiguation, and 2-hop barrel re-export tracking (`export * from` / `export { ... } from`).
+  - Added `CallerRef.confidence` (`verified` / `name_only`) with true call-site line anchoring, and backwards-compatible signature filtering (`isBackwardsCompatibleSignatureChange`) that allows trailing optional, default, or rest/variadic parameters without false positives.
+- **4 New Deterministic AI Defect Rules (16 Total `DS-*` Rules)**:
+  - `DS-STUB-001` (`high`): Catches unimplemented stub functions (`throw new Error("Not implemented")`, `raise NotImplementedError`, `TODO`/`FIXME` with empty or degenerate returns).
+  - `DS-LOGIC-001` (`high`): Catches constant-condition branches, tautological/contradictory self-comparisons, and unreachable statements after `return`/`throw`/`raise`.
+  - `DS-SEC-003` (`critical`): Catches SQL injection via string concatenation/template/format, DOM XSS sinks (`innerHTML`, `dangerouslySetInnerHTML`, `document.write`), and insecure Python deserialization (`pickle.loads`, unsafe `yaml.load`).
+  - `DS-ASYNC-001` (`high`): Catches high-risk async anti-patterns (`forEach(async ...)`, `new Promise(async ...)`, and unawaited same-file async function calls).
+  - All 4 new rules support TypeScript/JavaScript & Python (with Go SQL injection support) and honor unified `diffsonar-ignore` suppression directives.
+- **Git Hooks, Markdown/SARIF v2.1.0 & GitHub Composite Action (`diffsonar`, `action.yml`)**:
+  - Added `diffsonar hook <install|uninstall|status>` supporting `pre-commit` and `pre-push`, compatible with `core.hooksPath` (e.g., `.husky`) and git worktrees, using an idempotent managed block that preserves existing hook scripts.
+  - Added `diffsonar check --format <terminal|json|markdown|sarif> -o <file>` (`--output`) for CI reports and GitHub Code Scanning integration.
+  - Added ready-to-use GitHub Composite Action (`action.yml`) with idempotent PR comments, Job Step Summary, SARIF v2.1.0 Code Scanning upload, and `--fail-on` CI gating (see [docs/github-action.md](./docs/github-action.md)).
+- **Decoupled Language Plugins & Go Support (`@diffsonar/plugin-go`)**:
+  - Extended `LanguagePlugin` with optional language-specific hooks (`isSymbolExported`, `extractTestCases`, `extractTestSkips`, `guardStatementSpec`) to keep `@diffsonar/core` language-agnostic.
+  - Added built-in Go language plugin (`@diffsonar/plugin-go`) supporting uppercase exported symbols, `TestXxx` assertion checks, `t.Skip`, empty `if err != nil {}` error swallowing, SQL injection (`DS-SEC-003`), and Blast Radius caller analysis.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

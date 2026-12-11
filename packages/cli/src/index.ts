@@ -6,8 +6,7 @@ import { type CliIO, runCheckCommand } from './commands/check.js';
 import { runHookCommand } from './commands/hook.js';
 import { runMcpCommand } from './commands/mcp.js';
 import { runUiCommand } from './commands/ui.js';
-
-export const CLI_VERSION = '0.5.0';
+import { CLI_VERSION } from './version.js';
 
 export function createDefaultRegistry(): LanguageRegistry {
   const registry = new LanguageRegistry();
@@ -157,3 +156,4 @@ export {
   removeReviewComment,
   saveReviewComments,
 } from './session/store.js';
+export { CLI_VERSION } from './version.js';
