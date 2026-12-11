@@ -7,10 +7,12 @@ import { join } from 'node:path';
 import {
   analyzeRepository,
   assertInsideRepo,
+  type BlastRadiusNode,
   type DiffTarget,
   type LanguageRegistry,
   RevertUndoStack,
   type ReviewReport,
+  type RiskFinding,
   resolveRepoRoot,
   revertHunks,
   runGit,
@@ -131,6 +133,229 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
+interface NumberedSourceSnippet {
+  startLine: number;
+  endLine: number;
+  text: string;
+}
+
+interface ImpactedCallerContext {
+  filePath: string;
+  line: number;
+  edgeType?: string;
+  fallbackSnippet?: string;
+}
+
+const MAX_RISK_CONTEXT_CALLERS = 5;
+
+/**
+ * 安全读取仓库内指定文件在目标行附近的带行号源码片段，越界或读取失败时返回 null。
+ */
+async function readNumberedSourceSnippet(
+  repoRoot: string,
+  relPath: string,
+  centerLine: number,
+  radius: number,
+): Promise<NumberedSourceSnippet | null> {
+  if (!relPath.trim()) {
+    return null;
+  }
+
+  let rawContent: string;
+  try {
+    const fullPath = assertInsideRepo(repoRoot, relPath);
+    rawContent = await readFile(fullPath, 'utf8');
+  } catch {
+    return null;
+  }
+
+  const allLines = rawContent.split(/\r?\n/);
+  const totalLines = allLines.length;
+  if (totalLines === 0) {
+    return null;
+  }
+
+  const normalizedCenter = Number.isFinite(centerLine) ? Math.trunc(centerLine) : 1;
+  const safeCenter = Math.max(1, Math.min(totalLines, normalizedCenter));
+  const startLine = Math.max(1, safeCenter - radius);
+  const endLine = Math.min(totalLines, safeCenter + radius);
+  const lineNumWidth = String(endLine).length;
+
+  const formattedLines: string[] = [];
+  for (let ln = startLine; ln <= endLine; ln += 1) {
+    const prefix = String(ln).padStart(lineNumWidth, ' ');
+    formattedLines.push(`${prefix} | ${allLines[ln - 1] ?? ''}`);
+  }
+
+  return {
+    startLine,
+    endLine,
+    text: formattedLines.join('\n'),
+  };
+}
+
+/**
+ * 收集与指定风险关联的未更新调用方（优先使用风险证据，再用 Blast Radius 图补齐，去重后最多 5 个）。
+ */
+function collectUnupdatedRiskCallers(
+  report: ReviewReport,
+  risk: RiskFinding,
+): ImpactedCallerContext[] {
+  const callers: ImpactedCallerContext[] = [];
+  const seenKeys = new Set<string>();
+
+  const addCaller = (item: ImpactedCallerContext): void => {
+    if (callers.length >= MAX_RISK_CONTEXT_CALLERS) {
+      return;
+    }
+    const normalizedPath = item.filePath.replace(/\\/g, '/');
+    const key = `${normalizedPath}:${item.line}`;
+    if (seenKeys.has(key)) {
+      return;
+    }
+    seenKeys.add(key);
+    callers.push({
+      filePath: normalizedPath,
+      line: item.line,
+      edgeType: item.edgeType,
+      fallbackSnippet: item.fallbackSnippet,
+    });
+  };
+
+  // 1. 优先提取风险自带的受影响调用方证据（仅保留未在本次 Diff 同步更新的调用方）
+  const evidenceCallers = risk.evidence.affectedCallers ?? [];
+  for (const caller of evidenceCallers) {
+    if (caller.updatedInDiff) {
+      continue;
+    }
+    addCaller({
+      filePath: caller.filePath,
+      line: caller.line,
+      edgeType: caller.edgeType,
+      fallbackSnippet: caller.snippet,
+    });
+    if (callers.length >= MAX_RISK_CONTEXT_CALLERS) {
+      return callers;
+    }
+  }
+
+  // 2. 从 Blast Radius 图中匹配与风险文件/符号关联的未更新调用方或测试调用方节点
+  const nodeById = new Map<string, BlastRadiusNode>();
+  const matchedSymbolNodeIds = new Set<string>();
+  const fileSymbolNodeIds = new Set<string>();
+
+  for (const node of report.blastRadius.nodes) {
+    nodeById.set(node.id, node);
+    if (node.nodeType !== 'changed_symbol' || node.filePath !== risk.filePath) {
+      continue;
+    }
+    fileSymbolNodeIds.add(node.id);
+    if (risk.symbolName && node.label === risk.symbolName) {
+      matchedSymbolNodeIds.add(node.id);
+    }
+  }
+
+  const targetSymbolIds = matchedSymbolNodeIds.size > 0 ? matchedSymbolNodeIds : fileSymbolNodeIds;
+  if (targetSymbolIds.size === 0) {
+    return callers;
+  }
+
+  for (const edge of report.blastRadius.edges) {
+    if (!targetSymbolIds.has(edge.to)) {
+      continue;
+    }
+    const callerNode = nodeById.get(edge.from);
+    if (!callerNode || callerNode.updatedInDiff) {
+      continue;
+    }
+    if (callerNode.nodeType !== 'impacted_caller' && callerNode.nodeType !== 'test_caller') {
+      continue;
+    }
+    addCaller({
+      filePath: callerNode.filePath,
+      line: callerNode.line,
+      edgeType: edge.edgeType,
+    });
+    if (callers.length >= MAX_RISK_CONTEXT_CALLERS) {
+      break;
+    }
+  }
+
+  return callers;
+}
+
+/**
+ * 为单条风险拼装包含目标源码与受影响调用方片段的一键精准修复上下文。
+ */
+export async function buildRiskFixContextPrompt(
+  repoRoot: string,
+  report: ReviewReport,
+  risk: RiskFinding,
+): Promise<{ prompt: string; callerCount: number }> {
+  const targetStart = risk.lineRange[0];
+  const targetEnd = risk.lineRange[1];
+  const targetSnippet = await readNumberedSourceSnippet(repoRoot, risk.filePath, targetStart, 6);
+  const callers = collectUnupdatedRiskCallers(report, risk);
+
+  const lines: string[] = [
+    '<fix-context tool="diffsonar">',
+    `Repository: ${report.repoRoot}`,
+    `Rule: ${risk.ruleId}`,
+    `Severity: ${risk.severity.toUpperCase()}`,
+    `Location: ${risk.filePath}:${targetStart}-${targetEnd}`,
+  ];
+
+  if (risk.symbolName) {
+    lines.push(`Symbol: ${risk.symbolName}`);
+  }
+  lines.push(`Title: ${risk.title}`);
+  lines.push(`Summary: ${risk.summary}`);
+  lines.push(`Suggested Fix: ${risk.suggestedFixPrompt}`);
+  lines.push('');
+
+  if (targetSnippet) {
+    lines.push(
+      `<target-source file="${risk.filePath}" lines="${targetSnippet.startLine}-${targetSnippet.endLine}">`,
+    );
+    lines.push(targetSnippet.text);
+    lines.push('</target-source>');
+  } else if (risk.evidence.afterSnippet) {
+    lines.push(`<target-source file="${risk.filePath}" lines="${targetStart}-${targetEnd}">`);
+    lines.push(risk.evidence.afterSnippet);
+    lines.push('</target-source>');
+  }
+
+  if (callers.length > 0) {
+    lines.push('');
+    lines.push(`<impacted-callers count="${callers.length}">`);
+    for (const caller of callers) {
+      const callerSnippet = await readNumberedSourceSnippet(
+        repoRoot,
+        caller.filePath,
+        caller.line,
+        3,
+      );
+      const edgeAttr = caller.edgeType ? ` edge="${caller.edgeType}"` : '';
+      lines.push(`  <caller file="${caller.filePath}" line="${caller.line}"${edgeAttr}>`);
+      if (callerSnippet) {
+        lines.push(callerSnippet.text);
+      } else if (caller.fallbackSnippet) {
+        lines.push(`${caller.line} | ${caller.fallbackSnippet}`);
+      } else {
+        lines.push('(source unavailable)');
+      }
+      lines.push('  </caller>');
+    }
+    lines.push('</impacted-callers>');
+  }
+
+  lines.push('</fix-context>');
+  return {
+    prompt: lines.join('\n'),
+    callerCount: callers.length,
+  };
+}
+
 export function formatAgentPrompt(
   report: ReviewReport,
   comments: readonly ReviewComment[],
@@ -157,6 +382,32 @@ export function formatAgentPrompt(
         `  <comment file="${comment.filePath}" line="${comment.line}"${symTag}${ruleTag}>`,
       );
       lines.push(`    ${comment.body}`);
+      if (comment.ruleId) {
+        const matchedRisk = report.risks.find(
+          (risk) =>
+            risk.filePath === comment.filePath &&
+            risk.ruleId === comment.ruleId &&
+            (risk.evidence.affectedCallers?.length ?? 0) > 0,
+        );
+        if (matchedRisk?.evidence.affectedCallers) {
+          const callerLabels: string[] = [];
+          const seenCallers = new Set<string>();
+          for (const caller of matchedRisk.evidence.affectedCallers) {
+            const label = `${caller.filePath}:${caller.line}`;
+            if (seenCallers.has(label)) {
+              continue;
+            }
+            seenCallers.add(label);
+            callerLabels.push(label);
+            if (callerLabels.length >= MAX_RISK_CONTEXT_CALLERS) {
+              break;
+            }
+          }
+          if (callerLabels.length > 0) {
+            lines.push(`    Impacted callers: ${callerLabels.join(', ')}`);
+          }
+        }
+      }
       lines.push('  </comment>');
     }
   }
@@ -509,6 +760,29 @@ export async function startUiServer(options: UiServerOptions): Promise<RunningUi
         comments = await removeReviewComment(repoRoot, id);
         broadcastReport('action');
         sendJson(res, 200, { comments });
+        return;
+      }
+
+      // 为单条风险生成含源码上下文与受影响调用方的一键精准修复提示词
+      if (method === 'POST' && reqUrl.pathname === '/api/risk-fix-context') {
+        const body = await readJsonBody(req);
+        const riskId = typeof body.riskId === 'string' ? body.riskId.trim() : '';
+        if (!riskId) {
+          sendJson(res, 400, { error: 'riskId is required.' });
+          return;
+        }
+        const risk = currentReport.risks.find((item) => item.id === riskId);
+        if (!risk) {
+          sendJson(res, 404, { error: `Risk "${riskId}" not found in latest report.` });
+          return;
+        }
+        const context = await buildRiskFixContextPrompt(repoRoot, currentReport, risk);
+        sendJson(res, 200, {
+          ok: true,
+          riskId: risk.id,
+          callerCount: context.callerCount,
+          prompt: context.prompt,
+        });
         return;
       }
 

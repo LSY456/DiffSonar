@@ -25,5 +25,21 @@ describe('@diffsonar/web rendered UI integrity', () => {
     expect(html).toContain('id="shortcutModal"');
     expect(html).toContain('AI 风险雷达');
     expect(html).toContain('Blast Radius Impact Graph');
+    expect(html).toContain('复制修复上下文');
+    expect(html).toContain('Copy Fix Context');
+  });
+
+  it('includes zero-dependency Go syntax highlighting and copy-fix-context action', () => {
+    const script = renderClientScript();
+    expect(script).toContain("language === 'go'");
+    expect(script).toContain('GO_TOKEN_RE');
+    expect(script).toContain('package');
+    expect(script).toContain('func');
+    expect(script).toContain('defer');
+    expect(script).toContain('go');
+    expect(script).toContain("endsWith('.go')");
+    expect(script).toContain("endsWith('.pyi')");
+    expect(script).toContain('data-action="copy-fix-context"');
+    expect(script).toContain('/api/risk-fix-context');
   });
 });

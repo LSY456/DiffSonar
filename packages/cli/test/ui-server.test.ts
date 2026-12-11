@@ -171,7 +171,7 @@ describe('diffsonar ui hardened localhost server', () => {
         expect(writeAgentData.writtenConfigPath).toBe('.vscode/mcp.json');
         expect(writeAgentData.promptFilePath).toBe('.diffsonar/agent-prompt.md');
         expect(writeAgentData.probe.ok).toBe(true);
-        expect(writeAgentData.probe.toolCount).toBe(4);
+        expect(writeAgentData.probe.toolCount).toBe(6);
         expect(writeAgentData.agentSync.lastWrittenAt).toBeDefined();
 
         const vscodeMcp = JSON.parse(
@@ -345,6 +345,136 @@ describe('diffsonar ui hardened localhost server', () => {
         expect(matched?.resolutionNote).toBe('Rethrew error in catch block');
       } finally {
         abort.abort();
+        await server.close();
+      }
+    } finally {
+      await rm(repoDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('generates risk fix context with target source and impacted callers via POST /api/risk-fix-context', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-fix-ctx-'));
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      const targetFile = join(repoDir, 'app.ts');
+      const callerFile = join(repoDir, 'caller.ts');
+      await writeFile(
+        targetFile,
+        'export function greet(name: string) {\n  return name;\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        callerFile,
+        "import { greet } from './app.js';\n\nexport function runGreeting() {\n  return greet('world');\n}\n",
+        'utf8',
+      );
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: init']);
+
+      // 修改导出函数签名并引入空 catch，触发风险与未更新调用方 Blast Radius
+      await writeFile(
+        targetFile,
+        'export function greet(name: string, prefix: string) {\n  try {\n    return prefix + name;\n  } catch (e) {}\n}\n',
+        'utf8',
+      );
+
+      const server = await startUiServer({
+        cwd: repoDir,
+        target: { mode: 'working' },
+        registry: createDefaultRegistry(),
+        port: 0,
+        watchFiles: false,
+      });
+
+      try {
+        const reportRes = await fetch(`${server.baseUrl}/api/report`, {
+          headers: { Authorization: `Bearer ${server.token}` },
+        });
+        expect(reportRes.status).toBe(200);
+        const reportBody = (await reportRes.json()) as { report: ReviewReport };
+        const targetRisk = reportBody.report.risks.find((r) => r.filePath === 'app.ts');
+        expect(targetRisk).toBeDefined();
+
+        // 1. 缺失 riskId 返回 400
+        const badReqRes = await fetch(`${server.baseUrl}/api/risk-fix-context`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({}),
+        });
+        expect(badReqRes.status).toBe(400);
+
+        // 2. 不存在的 riskId 返回 404
+        const notFoundRes = await fetch(`${server.baseUrl}/api/risk-fix-context`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ riskId: 'non-existent-risk-id' }),
+        });
+        expect(notFoundRes.status).toBe(404);
+
+        // 3. 合法 riskId 返回 200 及含目标源码与调用方片段的 <fix-context>
+        const okRes = await fetch(`${server.baseUrl}/api/risk-fix-context`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${server.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ riskId: targetRisk?.id }),
+        });
+        expect(okRes.status).toBe(200);
+        const okData = (await okRes.json()) as {
+          ok: boolean;
+          riskId: string;
+          callerCount: number;
+          prompt: string;
+        };
+        expect(okData.ok).toBe(true);
+        expect(okData.riskId).toBe(targetRisk?.id);
+        expect(okData.callerCount).toBeGreaterThanOrEqual(1);
+        expect(okData.prompt).toContain('<fix-context tool="diffsonar">');
+        expect(okData.prompt).toContain('</fix-context>');
+        expect(okData.prompt).toContain(`Rule: ${targetRisk?.ruleId}`);
+        expect(okData.prompt).toContain('<target-source file="app.ts"');
+        expect(okData.prompt).toContain('export function greet(name: string, prefix: string)');
+        expect(okData.prompt).toContain('<impacted-callers');
+        expect(okData.prompt).toContain('file="caller.ts"');
+        expect(okData.prompt).toContain("return greet('world');");
+
+        // 4. 若存在带 affectedCallers 的风险，formatAgentPrompt 补充 Impacted callers 行
+        const riskWithCallers = reportBody.report.risks.find(
+          (r) => (r.evidence.affectedCallers?.length ?? 0) > 0,
+        );
+        if (riskWithCallers) {
+          await fetch(`${server.baseUrl}/api/comments`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${server.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              filePath: riskWithCallers.filePath,
+              line: riskWithCallers.lineRange[0],
+              ruleId: riskWithCallers.ruleId,
+              body: 'Update downstream callers for the new signature.',
+            }),
+          });
+          const promptRes = await fetch(`${server.baseUrl}/api/export-prompt`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${server.token}` },
+          });
+          expect(promptRes.status).toBe(200);
+          const promptData = (await promptRes.json()) as { prompt: string };
+          expect(promptData.prompt).toContain('Impacted callers: caller.ts:');
+        }
+      } finally {
         await server.close();
       }
     } finally {
