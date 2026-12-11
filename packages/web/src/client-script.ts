@@ -212,17 +212,26 @@ export function renderClientScript(): string {
 
   // 4. 零依赖轻量语法高亮（按单遍词法正则着色，绝不破坏 HTML 转义）
   const CODE_TOKEN_RE = /(?<cmt>\\/\\/.*$|\\/\\*[\\s\\S]*?\\*\\/|#.*$)|(?<str>'(?:\\\\.|[^'\\\\])*'|"(?:\\\\.|[^"\\\\])*"|\`(?:\\\\.|[^\`\\\\])*\`)|(?<kw>\\b(?:import|export|from|const|let|var|function|return|if|else|for|while|switch|case|break|continue|try|catch|finally|throw|async|await|class|interface|type|extends|implements|new|readonly|public|private|def|elif|except|raise|pass|with|as|lambda|yield|in|is|not|and|or|None|True|False|true|false|null|undefined)\\b)|(?<type>\\b(?:string|number|boolean|void|unknown|any|never|Promise|Record|Array|Map|Set|Error|int|float|str|bool|dict|list|tuple|Optional|Any)\\b)|(?<num>\\b\\d+(?:\\.\\d+)?\\b)/gm;
+  const GO_TOKEN_RE = /(?<cmt>\\/\\/.*$|\\/\\*[\\s\\S]*?\\*\\/)|(?<str>"(?:\\\\.|[^"\\\\])*"|\`[^\`]*\`|'(?:\\\\.|[^'\\\\])*')|(?<kw>\\b(?:package|import|func|return|type|struct|interface|map|chan|go|defer|select|case|default|switch|if|else|for|range|break|continue|var|const|nil|true|false|make|new|len|cap|append|panic|recover)\\b)|(?<type>\\b(?:error|string|int|int64|uint|float64|bool|byte|rune|any)\\b)|(?<num>\\b(?:0[xX][0-9a-fA-F]+|\\d+(?:\\.\\d+)?)\\b)/gm;
+
+  function inferCodeLanguage(filePath) {
+    const p = String(filePath || '').toLowerCase();
+    if (p.endsWith('.py') || p.endsWith('.pyi')) return 'python';
+    if (p.endsWith('.go')) return 'go';
+    return 'typescript';
+  }
 
   function highlightCode(rawText, language) {
     if (!rawText) return '';
     if (language === 'plaintext' || !language) {
       return esc(rawText);
     }
+    const tokenRe = language === 'go' ? GO_TOKEN_RE : CODE_TOKEN_RE;
     let out = '';
     let lastIndex = 0;
-    CODE_TOKEN_RE.lastIndex = 0;
+    tokenRe.lastIndex = 0;
     let match;
-    while ((match = CODE_TOKEN_RE.exec(rawText)) !== null) {
+    while ((match = tokenRe.exec(rawText)) !== null) {
       if (match.index > lastIndex) {
         out += esc(rawText.slice(lastIndex, match.index));
       }
@@ -852,7 +861,7 @@ export function renderClientScript(): string {
         : '<table class="peek-table"><tbody>' + pk.lines.map((row) =>
             '<tr class="peek-tr' + (row.line === pk.line ? ' hi' : '') + '">'
             + '<td class="ln" style="width:48px">' + row.line + '</td>'
-            + '<td class="code">' + highlightCode(row.text, pk.filePath.endsWith('.py') ? 'python' : 'typescript') + '</td></tr>'
+            + '<td class="code">' + highlightCode(row.text, inferCodeLanguage(pk.filePath)) + '</td></tr>'
           ).join('') + '</tbody></table>';
       peekHtml = '<div class="caller-peek">'
         + '<div class="caller-peek-hdr">'
@@ -910,6 +919,7 @@ export function renderClientScript(): string {
         + '<div class="risk-summary">' + esc(risk.summary) + '</div>'
         + '</div>'
         + '<div class="risk-actions">'
+        + '<button class="btn btn-sm btn-ghost" data-action="copy-fix-context" data-risk-id="' + esc(risk.id) + '">' + ICONS.copy + ' ' + esc(d.copyFixContext) + '</button>'
         + '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="session">' + esc(d.dismissRisk) + '</button>'
         + (canInlineIgnore ? '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="inline">' + esc(d.writeIgnore) + '</button>' : '')
         + '<button class="btn btn-sm ' + (isQueued ? '' : 'btn-sonar') + '" data-queue-risk="' + esc(risk.id) + '" ' + (isQueued ? 'disabled' : '') + '>'
@@ -1194,6 +1204,7 @@ export function renderClientScript(): string {
             + callerHtml
             + '</div>'
             + '<div class="risk-actions">'
+            + '<button class="btn btn-sm btn-ghost" data-action="copy-fix-context" data-risk-id="' + esc(risk.id) + '">' + ICONS.copy + ' ' + esc(d.copyFixContext) + '</button>'
             + '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="session">' + esc(d.dismissRisk) + '</button>'
             + (canInlineIgnore ? '<button class="btn btn-sm btn-ghost" data-dismiss-risk="' + esc(risk.id) + '" data-dismiss-mode="inline">' + esc(d.writeIgnore) + '</button>' : '')
             + '<button class="btn btn-sm ' + (isQueued ? '' : 'btn-sonar') + '" data-queue-risk="' + esc(risk.id) + '" ' + (isQueued ? 'disabled' : '') + '>'
@@ -1411,6 +1422,26 @@ export function renderClientScript(): string {
         showToast(t('toastQueued', { rule: pk.filePath + ':' + pk.line }));
       });
     }
+
+    main.querySelectorAll('[data-action="copy-fix-context"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const riskId = btn.getAttribute('data-risk-id');
+        if (!riskId) return;
+        btn.disabled = true;
+        try {
+          const data = await api('/api/risk-fix-context', {
+            method: 'POST',
+            body: JSON.stringify({ riskId }),
+          });
+          await navigator.clipboard.writeText(data.prompt || '');
+          showToast(t('toastFixContextCopied'));
+        } catch (err) {
+          showToast(t('toastFixContextFailed', { msg: err.message }));
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
 
     main.querySelectorAll('[data-dismiss-risk]').forEach((btn) => {
       btn.addEventListener('click', async () => {

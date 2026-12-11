@@ -70,6 +70,8 @@ describe('diffsonar mcp 双向审查闭环（JSON-RPC 2.0）', () => {
         'get_risk_findings',
         'get_pending_review_comments',
         'mark_review_item_addressed',
+        'get_blast_radius',
+        'verify_fix',
       ]);
 
       // 3. 调用 get_diff_summary 与 get_risk_findings
@@ -167,6 +169,229 @@ describe('diffsonar mcp 双向审查闭环（JSON-RPC 2.0）', () => {
       expect(session.agentSync.lastMcpConnectedAt).toBeDefined();
       expect(session.agentSync.lastMcpPulledAt).toBeDefined();
       expect(session.agentSync.lastMcpPulledCount).toBe(0);
+    } finally {
+      runtime.dispose();
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('支持 get_blast_radius 返回受影响调用方与真实源码上下文片段', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-mcp-blast-'));
+    const runtime = new TreeSitterRuntime();
+
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await writeFile(
+        join(repoDir, 'service.ts'),
+        'export function fetchOrder(orderId: string) {\n  return { orderId };\n}\n',
+        'utf8',
+      );
+      await writeFile(
+        join(repoDir, 'consumer.ts'),
+        [
+          "import { fetchOrder } from './service.js';",
+          '',
+          'export function renderOrder(id: string) {',
+          '  const order = fetchOrder(id);',
+          '  return order.orderId;',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: init']);
+
+      // 修改导出函数签名与实现，触发跨文件影响面
+      await writeFile(
+        join(repoDir, 'service.ts'),
+        'export function fetchOrder(orderId: string, strict: boolean) {\n  return { orderId, strict };\n}\n',
+        'utf8',
+      );
+
+      const ctx = {
+        cwd: repoDir,
+        target: { mode: 'working' as const },
+        registry: createDefaultRegistry(),
+        runtime,
+        serverVersion: CLI_VERSION,
+      };
+
+      const blastRes = await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'tools/call',
+          params: {
+            name: 'get_blast_radius',
+            arguments: { symbolName: 'fetchOrder' },
+          },
+        },
+        ctx,
+      );
+      const blastData = parseToolText(blastRes);
+      const nodes = blastData.nodes as Array<{ filePath: string; nodeType: string; label: string }>;
+      const edges = blastData.edges as Array<{ from: string; to: string; edgeType: string }>;
+      const callerSnippets = blastData.callerSnippets as Array<{
+        filePath: string;
+        line: number;
+        snippet: string;
+      }>;
+
+      expect(nodes.some((n) => n.nodeType === 'changed_symbol' && n.label === 'fetchOrder')).toBe(
+        true,
+      );
+      expect(
+        nodes.some((n) => n.nodeType === 'impacted_caller' && n.filePath === 'consumer.ts'),
+      ).toBe(true);
+      expect(edges.length).toBeGreaterThan(0);
+      expect(callerSnippets.length).toBe(1);
+      expect(callerSnippets[0]?.filePath).toBe('consumer.ts');
+      expect(callerSnippets[0]?.snippet).toContain('fetchOrder(id)');
+
+      // includeCallerSnippets: false 时不附带源码片段
+      const noSnippetRes = await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: {
+            name: 'get_blast_radius',
+            arguments: { symbolName: 'fetchOrder', includeCallerSnippets: false },
+          },
+        },
+        ctx,
+      );
+      const noSnippetData = parseToolText(noSnippetRes);
+      expect(noSnippetData.callerSnippets).toEqual([]);
+    } finally {
+      runtime.dispose();
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('支持 verify_fix 实时复验风险并在修复通过后自动回标批注', async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'diffsonar-mcp-verify-'));
+    const runtime = new TreeSitterRuntime();
+
+    try {
+      await runGit(repoDir, ['init', '-b', 'main']);
+      await runGit(repoDir, ['config', 'user.name', 'Test']);
+      await runGit(repoDir, ['config', 'user.email', 'test@local']);
+
+      await writeFile(
+        join(repoDir, 'service.ts'),
+        'export function parseConfig(raw: string) {\n  return JSON.parse(raw);\n}\n',
+        'utf8',
+      );
+      await runGit(repoDir, ['add', '-A']);
+      await runGit(repoDir, ['commit', '-m', 'chore: init']);
+
+      // 引入 DS-ERR-001 空 catch 风险
+      await writeFile(
+        join(repoDir, 'service.ts'),
+        [
+          'export function parseConfig(raw: string) {',
+          '  try {',
+          '    return JSON.parse(raw);',
+          '  } catch (e) {}',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const { comment } = await addReviewComment(repoDir, {
+        filePath: 'service.ts',
+        line: 4,
+        ruleId: 'DS-ERR-001',
+        body: '修复空 catch 异常吞没',
+      });
+
+      const ctx = {
+        cwd: repoDir,
+        target: { mode: 'working' as const },
+        registry: createDefaultRegistry(),
+        runtime,
+        serverVersion: CLI_VERSION,
+      };
+
+      // 1. 修复前验证应返回 verified: false 且不自动回标
+      const beforeFixRes = await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 20,
+          method: 'tools/call',
+          params: {
+            name: 'verify_fix',
+            arguments: {
+              ruleId: 'DS-ERR-001',
+              commentId: comment.id,
+              autoMarkAddressed: true,
+            },
+          },
+        },
+        ctx,
+      );
+      const beforeFix = parseToolText(beforeFixRes);
+      expect(beforeFix.verified).toBe(false);
+      expect(beforeFix.markedAddressed).toBe(false);
+      const remainingBefore = beforeFix.remainingTargetRisks as Array<{ ruleId: string }>;
+      expect(remainingBefore.some((r) => r.ruleId === 'DS-ERR-001')).toBe(true);
+
+      // 2. 修复源码中的空 catch，显式抛出异常
+      await writeFile(
+        join(repoDir, 'service.ts'),
+        [
+          'export function parseConfig(raw: string) {',
+          '  try {',
+          '    return JSON.parse(raw);',
+          '  } catch (error) {',
+          '    throw new Error("Invalid config: " + String(error));',
+          '  }',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      // 3. 再次验证应返回 verified: true 且 markedAddressed: true
+      const afterFixRes = await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 21,
+          method: 'tools/call',
+          params: {
+            name: 'verify_fix',
+            arguments: {
+              ruleId: 'DS-ERR-001',
+              commentId: comment.id,
+              autoMarkAddressed: true,
+            },
+          },
+        },
+        ctx,
+      );
+      const afterFix = parseToolText(afterFixRes);
+      expect(afterFix.verified).toBe(true);
+      expect(afterFix.markedAddressed).toBe(true);
+      expect(afterFix.remainingTargetRisks).toEqual([]);
+      expect((afterFix.otherCriticalOrHighRisks as { count: number }).count).toBe(0);
+
+      // 4. 待处理批注应归零
+      const pendingRes = await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 22,
+          method: 'tools/call',
+          params: { name: 'get_pending_review_comments' },
+        },
+        ctx,
+      );
+      expect(parseToolText(pendingRes).pendingCount).toBe(0);
     } finally {
       runtime.dispose();
       await rm(repoDir, { recursive: true, force: true });

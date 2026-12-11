@@ -1,8 +1,13 @@
+import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import {
   analyzeRepository,
+  assertInsideRepo,
+  type BlastRadiusEdge,
+  type BlastRadiusNode,
   type DiffTarget,
   type LanguageRegistry,
+  type RiskFinding,
   type RiskSeverity,
   resolveRepoRoot,
   TreeSitterRuntime,
@@ -15,6 +20,8 @@ import {
 
 const SUPPORTED_MCP_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']);
 const DEFAULT_MCP_PROTOCOL_VERSION = '2025-03-26';
+const MAX_CALLER_SNIPPETS = 12;
+const CALLER_SNIPPET_CONTEXT_LINES = 3;
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -41,7 +48,7 @@ export interface McpServerContext {
   serverVersion: string;
 }
 
-/** 对外暴露的 4 个核心 MCP 工具定义（遵循 RFC-001 5.2 契约） */
+/** 对外暴露的 6 个核心 MCP 工具定义（遵循 RFC-001 5.2 与 MCP v2 自愈闭环契约） */
 const MCP_TOOLS = [
   {
     name: 'get_diff_summary',
@@ -123,6 +130,75 @@ const MCP_TOOLS = [
       required: ['commentId'],
     },
   },
+  {
+    name: 'get_blast_radius',
+    description:
+      '查询本次 Diff 变更符号的跨文件调用影响面（受影响调用方与测试文件节点、边关系），并可附加调用点上下 3 行真实源码片段。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: '可选，指定目标 Git 仓库路径' },
+        mode: {
+          type: 'string',
+          enum: ['working', 'staged', 'range'],
+          description: '可选，覆盖默认分析模式',
+        },
+        baseRef: { type: 'string', description: 'range 模式下的基准分支或提交' },
+        headRef: { type: 'string', description: 'range 模式下的目标分支或提交' },
+        symbolName: {
+          type: 'string',
+          description: '可选，按变更符号名称过滤关联影响面节点与边',
+        },
+        filePath: {
+          type: 'string',
+          description: '可选，按相对文件路径过滤关联影响面节点与边',
+        },
+        includeCallerSnippets: {
+          type: 'boolean',
+          description: '可选，是否读取受影响调用方 line ± 3 行真实源码片段，默认 true',
+        },
+      },
+    },
+  },
+  {
+    name: 'verify_fix',
+    description:
+      '实时重跑 DiffSonar 确定性扫描，验证指定规则/文件/符号的风险是否已彻底消除，同时回报其余 critical/high 风险以防修 A 破 B；验证通过时可自动回标批注为已处理。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: '可选，指定目标 Git 仓库路径' },
+        mode: {
+          type: 'string',
+          enum: ['working', 'staged', 'range'],
+          description: '可选，覆盖默认分析模式',
+        },
+        baseRef: { type: 'string', description: 'range 模式下的基准分支或提交' },
+        headRef: { type: 'string', description: 'range 模式下的目标分支或提交' },
+        ruleId: {
+          type: 'string',
+          description: '可选，限定验证的目标风险规则 ID（例如 DS-ERR-001）',
+        },
+        filePath: {
+          type: 'string',
+          description: '可选，限定验证的目标相对文件路径',
+        },
+        symbolName: {
+          type: 'string',
+          description: '可选，限定验证的目标符号名称',
+        },
+        commentId: {
+          type: 'string',
+          description: '可选，关联的审查批注 ID（配合 autoMarkAddressed 使用）',
+        },
+        autoMarkAddressed: {
+          type: 'boolean',
+          description:
+            '可选，当 verified 为 true 且提供 commentId 时自动回标批注为已处理，默认 false',
+        },
+      },
+    },
+  },
 ];
 
 function makeToolResult(payload: unknown, isError = false) {
@@ -150,6 +226,166 @@ function resolveTargetFromArgs(
     };
   }
   return defaultTarget;
+}
+
+function readOptionalTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeRelPath(filePath: string): string {
+  return filePath.replace(/\\/g, '/');
+}
+
+/**
+ * 按 symbolName / filePath 过滤影响面图谱，保留目标符号节点及其关联调用方节点和边。
+ */
+function filterBlastRadiusGraph(
+  nodes: readonly BlastRadiusNode[],
+  edges: readonly BlastRadiusEdge[],
+  symbolName?: string,
+  filePath?: string,
+): { nodes: BlastRadiusNode[]; edges: BlastRadiusEdge[] } {
+  if (!symbolName && !filePath) {
+    return {
+      nodes: [...nodes],
+      edges: [...edges],
+    };
+  }
+
+  const normalizedFile = filePath ? normalizeRelPath(filePath) : undefined;
+  const seedNodeIds = new Set<string>();
+
+  for (const node of nodes) {
+    const nodePath = normalizeRelPath(node.filePath);
+    if (symbolName && normalizedFile) {
+      if (
+        node.nodeType === 'changed_symbol' &&
+        node.label === symbolName &&
+        nodePath === normalizedFile
+      ) {
+        seedNodeIds.add(node.id);
+      }
+      continue;
+    }
+    if (symbolName) {
+      if (node.nodeType === 'changed_symbol' && node.label === symbolName) {
+        seedNodeIds.add(node.id);
+      }
+      continue;
+    }
+    if (normalizedFile && nodePath === normalizedFile) {
+      seedNodeIds.add(node.id);
+    }
+  }
+
+  if (seedNodeIds.size === 0) {
+    return { nodes: [], edges: [] };
+  }
+
+  const filteredEdges: BlastRadiusEdge[] = [];
+  const includedNodeIds = new Set<string>(seedNodeIds);
+
+  for (const edge of edges) {
+    if (seedNodeIds.has(edge.to) || seedNodeIds.has(edge.from)) {
+      filteredEdges.push(edge);
+      includedNodeIds.add(edge.from);
+      includedNodeIds.add(edge.to);
+    }
+  }
+
+  const filteredNodes: BlastRadiusNode[] = [];
+  for (const node of nodes) {
+    if (includedNodeIds.has(node.id)) {
+      filteredNodes.push(node);
+    }
+  }
+
+  return {
+    nodes: filteredNodes,
+    edges: filteredEdges,
+  };
+}
+
+interface CallerSnippetItem {
+  filePath: string;
+  line: number;
+  snippet: string;
+}
+
+/**
+ * 安全读取受影响调用方节点（impacted_caller / test_caller）的 line ± 3 行源码片段。
+ */
+async function collectCallerSnippets(
+  repoRoot: string,
+  nodes: readonly BlastRadiusNode[],
+): Promise<CallerSnippetItem[]> {
+  const snippets: CallerSnippetItem[] = [];
+  const fileLinesCache = new Map<string, string[]>();
+
+  for (const node of nodes) {
+    if (snippets.length >= MAX_CALLER_SNIPPETS) {
+      break;
+    }
+    if (node.nodeType !== 'impacted_caller' && node.nodeType !== 'test_caller') {
+      continue;
+    }
+
+    let safePath: string;
+    try {
+      safePath = assertInsideRepo(repoRoot, node.filePath);
+    } catch {
+      continue;
+    }
+
+    let lines = fileLinesCache.get(safePath);
+    if (!lines) {
+      try {
+        const raw = await readFile(safePath, 'utf8');
+        lines = raw.replace(/\r\n/g, '\n').split('\n');
+        fileLinesCache.set(safePath, lines);
+      } catch {
+        continue;
+      }
+    }
+
+    if (lines.length === 0) {
+      continue;
+    }
+
+    const startLine = Math.max(1, node.line - CALLER_SNIPPET_CONTEXT_LINES);
+    const endLine = Math.min(lines.length, node.line + CALLER_SNIPPET_CONTEXT_LINES);
+    const snippet = lines.slice(startLine - 1, endLine).join('\n');
+
+    snippets.push({
+      filePath: node.filePath,
+      line: node.line,
+      snippet,
+    });
+  }
+
+  return snippets;
+}
+
+function matchesVerifyTarget(
+  risk: RiskFinding,
+  ruleId?: string,
+  filePath?: string,
+  symbolName?: string,
+): boolean {
+  if (ruleId && risk.ruleId !== ruleId) {
+    return false;
+  }
+  if (filePath && normalizeRelPath(risk.filePath) !== filePath) {
+    return false;
+  }
+  if (symbolName && risk.symbolName !== symbolName) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -365,6 +601,119 @@ export async function handleMcpMessage(
         result: makeToolResult({
           addressed: updated,
           remainingPendingCount: comments.filter((c) => c.status === 'pending').length,
+        }),
+      };
+    }
+
+    if (toolName === 'get_blast_radius') {
+      const target = resolveTargetFromArgs(ctx.target, args);
+      const report = await analyzeRepository({
+        cwd: effectiveCwd,
+        target,
+        registry: ctx.registry,
+        runtime: ctx.runtime,
+      });
+
+      const symbolName = readOptionalTrimmedString(args.symbolName);
+      const filePath = readOptionalTrimmedString(args.filePath);
+      const includeCallerSnippets = args.includeCallerSnippets !== false;
+
+      const filtered = filterBlastRadiusGraph(
+        report.blastRadius.nodes,
+        report.blastRadius.edges,
+        symbolName,
+        filePath,
+      );
+
+      let callerSnippets: CallerSnippetItem[] = [];
+      if (includeCallerSnippets) {
+        const repoRoot = await resolveRepoRoot(effectiveCwd);
+        callerSnippets = await collectCallerSnippets(repoRoot, filtered.nodes);
+      }
+
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: makeToolResult({
+          repoRoot: report.repoRoot,
+          target: report.target,
+          truncated: report.blastRadius.truncated,
+          nodes: filtered.nodes,
+          edges: filtered.edges,
+          callerSnippets,
+        }),
+      };
+    }
+
+    if (toolName === 'verify_fix') {
+      const target = resolveTargetFromArgs(ctx.target, args);
+      const report = await analyzeRepository({
+        cwd: effectiveCwd,
+        target,
+        registry: ctx.registry,
+        runtime: ctx.runtime,
+      });
+
+      const ruleId = readOptionalTrimmedString(args.ruleId);
+      const rawFilePath = readOptionalTrimmedString(args.filePath);
+      const filePath = rawFilePath ? normalizeRelPath(rawFilePath) : undefined;
+      const symbolName = readOptionalTrimmedString(args.symbolName);
+      const commentId = readOptionalTrimmedString(args.commentId);
+      const autoMarkAddressed = args.autoMarkAddressed === true;
+      const hasTargetFilter = Boolean(ruleId || filePath || symbolName);
+
+      const remainingTargetRisks: RiskFinding[] = [];
+      const otherCriticalOrHighItems: Array<{
+        id: string;
+        ruleId: string;
+        severity: RiskSeverity;
+        filePath: string;
+        line: number;
+        symbolName?: string;
+        title: string;
+      }> = [];
+
+      for (const risk of report.risks) {
+        const isTarget =
+          !hasTargetFilter || matchesVerifyTarget(risk, ruleId, filePath, symbolName);
+        if (isTarget) {
+          remainingTargetRisks.push(risk);
+          continue;
+        }
+        if (risk.severity === 'critical' || risk.severity === 'high') {
+          otherCriticalOrHighItems.push({
+            id: risk.id,
+            ruleId: risk.ruleId,
+            severity: risk.severity,
+            filePath: risk.filePath,
+            line: risk.lineRange[0],
+            symbolName: risk.symbolName,
+            title: risk.title,
+          });
+        }
+      }
+
+      const verified = remainingTargetRisks.length === 0;
+      let markedAddressed = false;
+
+      if (verified && commentId && autoMarkAddressed) {
+        const repoRoot = await resolveRepoRoot(effectiveCwd);
+        const { updated } = await markReviewCommentAddressed(repoRoot, commentId);
+        markedAddressed = Boolean(updated);
+      }
+
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: makeToolResult({
+          verified,
+          totalRisks: report.risks.length,
+          remainingTargetRisks,
+          otherCriticalOrHighRisks: {
+            count: otherCriticalOrHighItems.length,
+            items: otherCriticalOrHighItems,
+          },
+          markedAddressed,
         }),
       };
     }
