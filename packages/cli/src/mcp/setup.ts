@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,7 +43,12 @@ const TARGET_FILE_MAP: Record<
  */
 export function resolveDiffSonarBinPath(): string {
   const currentDir = dirname(fileURLToPath(import.meta.url));
-  // 源码（src/mcp）与构建产物（dist/mcp）向上一级再指向 dist/bin.js
+  // 单包 bundle 模式：import.meta.url 直接位于 dist/bin.js 或 dist/index.js
+  const siblingBin = resolve(currentDir, 'bin.js');
+  if (existsSync(siblingBin)) {
+    return siblingBin.replace(/\\/g, '/');
+  }
+  // 源码（src/mcp）或散装构建产物（dist/mcp）向上两级再指向 dist/bin.js
   const pkgRoot = resolve(currentDir, '..', '..');
   return resolve(pkgRoot, 'dist', 'bin.js').replace(/\\/g, '/');
 }

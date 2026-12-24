@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import type { LanguagePlugin, QueryKind } from '@diffsonar/core';
@@ -14,17 +14,28 @@ function loadQuery(kind: QueryKind): string {
   if (cached !== undefined) {
     return cached;
   }
-  const filePath = fileURLToPath(new URL(`../queries/${kind}.scm`, import.meta.url));
+  const bundledPath = fileURLToPath(new URL(`./queries/python/${kind}.scm`, import.meta.url));
+  const filePath = existsSync(bundledPath)
+    ? bundledPath
+    : fileURLToPath(new URL(`../queries/${kind}.scm`, import.meta.url));
   const source = readFileSync(filePath, 'utf8');
   QUERY_CACHE.set(kind, source);
   return source;
+}
+
+function resolveGrammarWasm(filename: string): string {
+  const bundledPath = fileURLToPath(new URL(`./grammars/${filename}`, import.meta.url));
+  if (existsSync(bundledPath)) {
+    return bundledPath;
+  }
+  return require.resolve(`tree-sitter-wasms/out/${filename}`);
 }
 
 export const pythonLanguagePlugin: LanguagePlugin = {
   id: 'python',
   displayName: 'Python',
   extensions: ['.py', '.pyi'],
-  wasmPath: require.resolve('tree-sitter-wasms/out/tree-sitter-python.wasm'),
+  wasmPath: resolveGrammarWasm('tree-sitter-python.wasm'),
   isTestFile(filePath: string): boolean {
     const normalized = filePath.replace(/\\/g, '/');
     return PYTHON_TEST_FILE_PATTERN.test(normalized);

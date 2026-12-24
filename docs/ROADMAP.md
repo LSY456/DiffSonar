@@ -83,11 +83,22 @@
 
 ---
 
-## Phase 5+（v1.x 生态扩张 & 演进触发条件）
+## Phase 5（v0.5.0 – v0.6.0）— 已完成交付
 
-- **多语言插件矩阵**：基于 `ADR-0002` 插件规范，依次发布 `@diffsonar/plugin-go`、`@diffsonar/plugin-rust`、`@diffsonar/plugin-java`
-- **多端集成形态**：
-  - **VS Code 扩展**（复用 `packages/core`，零进程开销内嵌侧边栏风险雷达与单块审批）
-  - **GitHub Action（`diffsonar-action`）**：PR 打开自动在评论区输出风险雷达表 + 噪音折叠统计 + Blast Radius 影响面摘要
-- **可选 LLM 增强层（Opt-in）**：作为纯可选插件提供“改动业务意图一句话导读”，永不强绑定核心静态引擎
-- **Rust 内核演进触发条件（量化标准）**：仅当真实社区场景中出现大量 500+ 变更文件或 10 万+ 文件超大 Monorepo 且 TS 引擎 P95 耗时超过 `1.5s` 时，依据 `ADR-0001` 契约将 `packages/core` 热路径平滑替换为 Rust (`napi-rs`)，保持 `.scm` 插件与上层零破坏升级
+- [x] **Sonar Precision UI & 5 秒演示沙箱（v0.5.0）**：全新双主题 Web 审查台、`diffsonar --demo`、全规则统一 `diffsonar-ignore` 抑制、Node 20 LTS 兼容
+- [x] **Blast Radius 精度跃迁（v0.6.0 B1）**：单文件 `FileAstIndex` 缓存、import 消歧、2-hop barrel 重导出、向后兼容签名变更过滤
+- [x] **16 条确定性 AI 缺陷规则（v0.6.0 B2）**：新增 `DS-STUB-001`、`DS-LOGIC-001`、`DS-SEC-003`、`DS-ASYNC-001`
+- [x] **Git Hooks / Markdown / SARIF v2.1.0 / GitHub Action（v0.6.0 B3）**：`diffsonar hook`、`--format markdown|sarif -o`、根目录 `action.yml`
+- [x] **语言插件解耦与 Go 支持（v0.6.0 B4）**：`LanguagePlugin` 可选钩子 + 内置 `@diffsonar/plugin-go`
+
+---
+
+## Phase 6（v0.7.0 – v1.0.0）— 下一阶段演进路线
+
+- [x] **跨包 Blast Radius 与零污染磁盘 AST 缓存（C1）**：`tsconfig.json` `paths`、Monorepo `workspaces`、`go.mod` 跨包消歧与 `<git-common-dir>/diffsonar-ast-cache.json`
+- [x] **MCP v2 自愈闭环与 Web Go 高亮（C2）**：`get_blast_radius`、`verify_fix`、`POST /api/risk-fix-context` 与 Web UI 零依赖 Go 高亮
+- [x] **单包自包含打包与 WASM 裁剪（P0）**：`esbuild` 内联单包 `diffsonar` + 仅打包实际使用的 4 个 `.wasm`（49.37 MB → 5.21 MB），零 `tree-sitter-wasms` 运行时依赖
+- [ ] **Agent Lifecycle `Stop` Hook 自愈拦截 & `diffsonar init`（P1）**：`--format agent-hook`（`stderr` + Exit Code `2` 适配 Claude Code / Cursor `Stop` Hook）与一键初始化向导
+- [ ] **跨文件符号搬家（Cross-File `moved`）+ Baseline 基线 + `@diffsonar/plugin-rust`（P2）**：解决 AI 拆文件重构降噪、存量老项目渐进接入与 Rust 支持
+- [ ] **`packages/web` 编译期内联重构 & 轻量 VS Code / Cursor 扩展（P3）**：告别单文件字符串模板，内嵌编辑器侧边栏风险雷达
+- [ ] **Rust 内核演进触发条件（量化标准）**：仅当真实社区场景中出现大量 500+ 变更文件或 10 万+ 文件超大 Monorepo 且 TS 引擎 P95 耗时超过 `1.5s` 时，依据 `ADR-0001` 契约将 `packages/core` 热路径平滑替换为 Rust (`napi-rs`)

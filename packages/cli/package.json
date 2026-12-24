@@ -32,10 +32,13 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "web-tree-sitter": "^0.25.10"
+  },
+  "devDependencies": {
     "@diffsonar/core": "workspace:*",
     "@diffsonar/plugin-go": "workspace:*",
     "@diffsonar/plugin-python": "workspace:*",

@@ -34,11 +34,11 @@ jobs:
       - name: Run full verification gate
         run: pnpm check && pnpm pack:check
 
-      - name: Publish packages to npm (when NPM_TOKEN is configured)
+      - name: Publish standalone diffsonar package to npm (when NPM_TOKEN is configured)
         if: ${{ secrets.NPM_TOKEN != '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: pnpm -r --filter ./packages/* publish --access public --no-git-checks
+        run: pnpm --filter diffsonar publish --access public --no-git-checks
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
