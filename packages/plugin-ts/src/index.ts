@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import type { LanguagePlugin, QueryKind } from '@diffsonar/core';
@@ -14,10 +14,21 @@ function loadQuery(kind: QueryKind): string {
   if (cached !== undefined) {
     return cached;
   }
-  const filePath = fileURLToPath(new URL(`../queries/${kind}.scm`, import.meta.url));
+  const bundledPath = fileURLToPath(new URL(`./queries/ts/${kind}.scm`, import.meta.url));
+  const filePath = existsSync(bundledPath)
+    ? bundledPath
+    : fileURLToPath(new URL(`../queries/${kind}.scm`, import.meta.url));
   const source = readFileSync(filePath, 'utf8');
   QUERY_CACHE.set(kind, source);
   return source;
+}
+
+function resolveGrammarWasm(filename: string): string {
+  const bundledPath = fileURLToPath(new URL(`./grammars/${filename}`, import.meta.url));
+  if (existsSync(bundledPath)) {
+    return bundledPath;
+  }
+  return require.resolve(`tree-sitter-wasms/out/${filename}`);
 }
 
 function isTsJsTestFile(filePath: string): boolean {
@@ -33,7 +44,7 @@ export const tsLanguagePlugin: LanguagePlugin = {
   id: 'typescript',
   displayName: 'TypeScript / JavaScript',
   extensions: ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs'],
-  wasmPath: require.resolve('tree-sitter-wasms/out/tree-sitter-typescript.wasm'),
+  wasmPath: resolveGrammarWasm('tree-sitter-typescript.wasm'),
   isTestFile: isTsJsTestFile,
   getQuerySource: loadQuery,
   normalizeSignature: normalizeTsSignature,
@@ -43,7 +54,7 @@ export const tsxLanguagePlugin: LanguagePlugin = {
   id: 'tsx',
   displayName: 'TSX / JSX',
   extensions: ['.tsx', '.jsx'],
-  wasmPath: require.resolve('tree-sitter-wasms/out/tree-sitter-tsx.wasm'),
+  wasmPath: resolveGrammarWasm('tree-sitter-tsx.wasm'),
   isTestFile: isTsJsTestFile,
   getQuerySource: loadQuery,
   normalizeSignature: normalizeTsSignature,

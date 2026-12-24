@@ -173,7 +173,7 @@ Open `diffsonar ui`, click **`Agent Prompt`** in the top-right bar, select your 
   }
   ```
 
-**How to trigger the automated loop:** Queue risks (`+ Queue AI Fix`) or add inline comments (`+`) in `diffsonar ui`, then tell your agent: *"Use diffsonar MCP to fetch pending review comments and fix them."* Exposed tools: `get_diff_summary`, `get_risk_findings`, `get_pending_review_comments`, `mark_review_item_addressed`.
+**How to trigger the automated loop:** Queue risks (`+ Queue AI Fix`), copy a rich `<fix-context>` (with target source + impacted callers), or add inline comments (`+`) in `diffsonar ui`, then tell your agent: *"Use diffsonar MCP to fetch pending review comments, fix them, and verify with verify_fix."* Exposed 6 tools: `get_diff_summary`, `get_risk_findings`, `get_blast_radius`, `get_pending_review_comments`, `verify_fix`, `mark_review_item_addressed`.
 
 <p align="center">
   <img src="./docs/assets/ui-agent-drawer.png" alt="DiffSonar Agent Review Loop — Structured XML Prompt & MCP Sync" width="100%" />
@@ -191,7 +191,7 @@ Open `diffsonar ui`, click **`Agent Prompt`** in the top-right bar, select your 
 | Test Integrity | `DS-TEST-002` | `critical` | Newly added `.skip`, `.only`, `xit`, `@pytest.mark.skip`, `@unittest.skip`, `t.Skip` |
 | Error Handling | `DS-ERR-001` | `high` | Newly added empty `catch {}`, `except: pass`, empty `if err != nil {}`, or log-only swallowing (`// diffsonar-ignore` supported) |
 | Error Handling | `DS-ERR-002` | `high` | Removed defensive `throw` / `raise` guard clauses inside a modified function |
-| Type Safety | `DS-TYPE-001` | `high`/`medium` | Newly added `@ts-ignore`, `@ts-nocheck`, `eslint-disable`, `# type: ignore`, `# noqa` (AST comment-only) |
+| Type Safety | `DS-TYPE-001` | `high`/`medium` | Newly added `@ts-ignore`, `@ts-nocheck`, `eslint-disable`, `# type: ignore`, `# noqa`, `//nolint` (AST comment-only) |
 | Type Safety | `DS-TYPE-002` | `medium` | Newly added explicit `any`, `as unknown as`, or Python `Any` in non-test code |
 | Contracts | `DS-API-001` | `critical` | Exported symbol signature changed/deleted with **un-updated downstream callers** |
 | Contracts | `DS-API-002` | `high` | Public exported symbol removed or renamed without re-export |

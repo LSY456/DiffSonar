@@ -153,7 +153,7 @@ DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI
 
 **跑通闭环只需一步**：在 `diffsonar ui` 中点击 `+ 加入 AI 修复` 或对代码行点 `+` 写行内批注，然后直接在 AI 对话框说：**“请调用 diffsonar MCP 拉取待处理审查批注并修复”**。Agent 修复完成后会自动调用 `mark_review_item_addressed` 回标，页面通过 SSE 实时更新为绿色 `已处理`。
 
-暴露的 4 个 MCP 工具：`get_diff_summary`、`get_risk_findings`、`get_pending_review_comments`、`mark_review_item_addressed`。
+暴露的 6 个 MCP 工具：`get_diff_summary`、`get_risk_findings`、`get_blast_radius`（附带受影响调用方源码片段）、`get_pending_review_comments`、`verify_fix`（修改后实时复验并可选自动回标）、`mark_review_item_addressed`。
 
 <p align="center">
   <img src="./docs/assets/ui-agent-drawer.png" alt="DiffSonar Agent Review Loop — 结构化 XML Prompt 与 MCP 双向同步" width="100%" />
@@ -171,7 +171,7 @@ DiffSonar 内置零依赖标准 **stdio JSON-RPC 2.0 MCP Server**，由你的 AI
 | 测试完整性 | `DS-TEST-002` | `critical` | 新增 `.skip`、`.only`、`xit`、`@pytest.mark.skip`、`@unittest.skip`、`t.Skip` |
 | 异常处理 | `DS-ERR-001` | `high` | 新增空 `catch {}`、`except: pass`、空 `if err != nil {}` 或仅打日志吞异常（支持 `// diffsonar-ignore`） |
 | 异常处理 | `DS-ERR-002` | `high` | 修改函数时删除防御性 `throw` / `raise` 守卫语句 |
-| 类型安全 | `DS-TYPE-001` | `high`/`medium` | 新增 `@ts-ignore`、`@ts-nocheck`、`eslint-disable`、`# type: ignore`、`# noqa`（仅 AST 注释节点） |
+| 类型安全 | `DS-TYPE-001` | `high`/`medium` | 新增 `@ts-ignore`、`@ts-nocheck`、`eslint-disable`、`# type: ignore`、`# noqa`、`//nolint`（仅 AST 注释节点） |
 | 类型安全 | `DS-TYPE-002` | `medium` | 非测试代码中新增显式 `any`、`as unknown as` 或 Python `Any` |
 | 公共契约 | `DS-API-001` | `critical` | 导出符号签名变更/删除且存在**未更新的下游调用方** |
 | 公共契约 | `DS-API-002` | `high` | 公共导出符号被移除或重命名且无 re-export |
